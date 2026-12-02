@@ -41,6 +41,8 @@ func main() {
 		fmt.Printf("tidegate %s\n", Version)
 	case "start":
 		cmdStart(os.Args[2:])
+	case "dashboard":
+		cmdDashboard(os.Args[2:])
 	case "audit":
 		cmdAudit(os.Args[2:])
 	case "classify":
@@ -80,6 +82,7 @@ Usage:
 
 Commands:
   start          Start the gateway proxy
+  dashboard      Print the dashboard URL (and open it with --open)
   audit          Query the audit log
   classify       Test how a file would be classified
   text           Redact text/file/stdin for safe pasting (clean output)

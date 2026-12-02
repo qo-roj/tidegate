@@ -344,11 +344,6 @@ func Load(cliPort int, cliPreset string) (*AppConfig, error) {
 		layers = append(layers, rules.LayeredConfig{Cfg: projCfg, Layer: rules.LayerProject, Source: "project"})
 	}
 
-	// 5. CLI overrides
-	if cliPort > 0 {
-		cfg.Gateway.Port = cliPort
-	}
-
 	// [gateway] settings and [client:<name>] keys from user + project config.
 	// The rules parser skips [gateway] sections (they carry no rule data),
 	// so gateway key/values are read from the raw files here. Later files
@@ -381,6 +376,15 @@ func Load(cliPort int, cliPreset string) (*AppConfig, error) {
 				})
 			}
 		}
+	}
+
+	// 5. CLI overrides — applied last so an explicit flag genuinely wins
+	// over user and project config, per the documented layer order. The
+	// port must be re-applied here: applying it before the [gateway]
+	// file merge let a config file's port stomp an explicit --port
+	// (found by TestDashboardURLFromConfig in the dashboard round).
+	if cliPort > 0 {
+		cfg.Gateway.Port = cliPort
 	}
 
 	// Gateway mode activates when any client key is configured.

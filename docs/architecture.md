@@ -162,9 +162,13 @@ tidegate audit                    # last 24h summary
 tidegate audit --live             # tail -f style
 tidegate audit --agent claude     # filter by agent
 tidegate audit --since 2h         # last 2 hours
-tidegate audit --detail <id>      # full entry detail
+tidegate audit --watch            # tail mode with full row detail
 tidegate audit --export > log.json # export for compliance
 ```
+
+Row semantics — the three actions (`read`, `reject`, and the
+`forward`/`error` rows for unanswered upstream calls added in v0.9.0)
+— are documented in [Audit Log](audit.md).
 
 ### 6. Ollama Integration (`internal/ollama/`)
 

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qo-roj/tidegate/internal/audit"
 	"github.com/qo-roj/tidegate/internal/route"
@@ -474,3 +475,52 @@ func TestProxyForwardsUpstreamErrorStatus(t *testing.T) {
 type proxyTestErr struct{ msg string }
 
 func (e *proxyTestErr) Error() string { return e.msg }
+
+// TestUpstreamErrorWritesExactlyOneAuditRow: every failed upstream call
+// appends exactly one forward/error audit row (D4) — count before and
+// after two failures. The audit log writes asynchronously, so the count
+// is polled up to 5 s like the gateway tests do.
+func TestUpstreamErrorWritesExactlyOneAuditRow(t *testing.T) {
+	srv, _ := makeTestServer(t)
+
+	saved := upstreamClient
+	upstreamClient = &http.Client{Transport: failTransport{}}
+	t.Cleanup(func() { upstreamClient = saved })
+
+	countErrorRows := func() int {
+		entries, err := srv.AuditLog.Query("", time.Now().Add(-time.Hour), 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, e := range entries {
+			if e.Action == "forward" && e.Tier == "error" {
+				n++
+			}
+		}
+		return n
+	}
+
+	before := countErrorRows()
+
+	for i := 0; i < 2; i++ {
+		rec := httptest.NewRecorder()
+		srv.handleProxy(rec, makeChatRequest(t, makeChatBody(t, []map[string]interface{}{
+			{"role": "user", "content": "hello"},
+		}), "openai"))
+		if rec.Code != http.StatusBadGateway {
+			t.Errorf("call %d: expected 502, got %d", i+1, rec.Code)
+		}
+	}
+
+	// Poll for the async writer to catch up.
+	deadline := time.Now().Add(5 * time.Second)
+	after := countErrorRows()
+	for after < before+2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		after = countErrorRows()
+	}
+	if after != before+2 {
+		t.Errorf("expected exactly %d forward/error rows after two failures, got %d", before+2, after)
+	}
+}

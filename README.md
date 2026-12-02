@@ -99,6 +99,7 @@ Agent ──▶ Tidegate (localhost:8842) ──▶ ┌── Cloud API (scrubbe
 - [Sessions & Token Vault](docs/sessions.md)
 - [Wrap & Unwrap](docs/wrap.md)
 - [Metrics](docs/metrics.md)
+- [Audit Log](docs/audit.md)
 - [Threat Model](docs/threat-model.md)
 - [Rules Guide](docs/rules-guide.md)
 - [Agent Setup](docs/agent-setup.md)
