@@ -3,23 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tidegate Dashboard</title>
-<style>
-body{font-family:system-ui,sans-serif;max-width:44rem;margin:4rem auto;padding:0 1rem;color:#222;line-height:1.5}
-code{background:#f2f2f2;padding:.1em .35em;border-radius:3px;font-size:.95em}
-li{margin:.3em 0}
-</style>
+<title>Tidegate</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/ui/style.css">
 </head>
 <body>
-<h1>Tidegate Dashboard</h1>
-<p>The full interface ships with the next task. The API is live and loopback-only:</p>
-<ul>
-<li><code>GET /api/overview</code> — status, counters, audit summaries</li>
-<li><code>GET /api/requests</code> — recent request records (<code>?since=&amp;agent=&amp;provider=&amp;state=&amp;limit=</code>)</li>
-<li><code>GET /api/requests/&lt;id&gt;</code> — the four-stage inspector view</li>
-<li><code>GET /api/audit</code> — durable audit passthrough</li>
-<li><code>POST /api/redact</code> — Redaction Pad (<code>{"text": "…"}</code>)</li>
-<li><code>POST /api/capture</code> — enable session capture (<code>{"mode": "session"}</code>)</li>
-</ul>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark" aria-hidden="true">⌂</span> Tidegate <span class="brand-sub">local redaction gateway</span></div>
+  <nav aria-label="Dashboard sections">
+    <a href="#/overview">Overview</a>
+    <a href="#/requests">Requests</a>
+    <a href="#/pad">Redaction&nbsp;Pad</a>
+  </nav>
+</header>
+<main id="view" aria-live="polite"></main>
+<footer id="footer"></footer>
+<script src="/ui/app.js"></script>
 </body>
 </html>

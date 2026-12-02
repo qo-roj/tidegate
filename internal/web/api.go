@@ -55,12 +55,20 @@ type overview struct {
 }
 
 func (d *Deps) handleOverview(w http.ResponseWriter, r *http.Request) {
+	// Live mode: the runtime toggle wins over the configured string —
+	// the banner must reflect POST /api/capture immediately. Persist is
+	// reported as configured (the registry runs session-style under it).
+	liveMode := d.CaptureMode
+	if d.Registry != nil && d.CaptureMode != "persist" {
+		liveMode = string(d.Registry.Mode())
+	}
+
 	resp := overview{
 		Health:         "ok",
 		Version:        d.Version,
 		Port:           d.Port,
 		ConfigLoadedAt: d.ConfigLoadedAt,
-		CaptureMode:    d.CaptureMode,
+		CaptureMode:    liveMode,
 		Persisted:      d.Store != nil,
 		Capture:        d.Registry.Stats(),
 	}

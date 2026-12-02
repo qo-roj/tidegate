@@ -1,0 +1,592 @@
+/* Tidegate dashboard — vanilla JS, no build step, no external assets.
+ *
+ * RENDERING RULE (spec §5.2): payload, stage and audit content is only
+ * ever assigned via textContent. The builder below refuses an "html"
+ * attribute, so markup injection is structurally impossible; token
+ * highlighting builds <mark> nodes programmatically instead.
+ */
+(function () {
+"use strict";
+
+// ---------- tiny DOM builder (textContent-only) ----------
+function el(tag, attrs) {
+  const node = document.createElement(tag);
+  if (attrs) {
+    for (const key of Object.keys(attrs)) {
+      const val = attrs[key];
+      if (key === "class") node.className = val;
+      else if (key === "text") node.textContent = val;
+      else if (key === "html") throw new Error("html attribute forbidden");
+      else if (key.slice(0, 2) === "on") node.addEventListener(key.slice(2), val);
+      else node.setAttribute(key, String(val));
+    }
+  }
+  for (let i = 2; i < arguments.length; i++) {
+    const child = arguments[i];
+    if (child === null || child === undefined) continue;
+    if (Array.isArray(child)) {
+      // Flatten arrays so tables and grids built via .map() render.
+      for (const c of child) {
+        if (c === null || c === undefined) continue;
+        node.append(c);
+      }
+      continue;
+    }
+    node.append(child);
+  }
+  return node;
+}
+
+const view = document.getElementById("view");
+const footer = document.getElementById("footer");
+
+// ---------- API ----------
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  let body = null;
+  try { body = await r.json(); } catch (_) { /* non-JSON error */ }
+  if (!r.ok) throw new Error((body && body.error) || ("HTTP " + r.status));
+  return body;
+}
+
+// ---------- formatting ----------
+const KIB = 1024;
+function fmtBytes(n) {
+  if (n === null || n === undefined) return "";
+  if (n < KIB) return n + " B";
+  if (n < KIB * KIB) return (n / KIB).toFixed(1) + " KiB";
+  return (n / (KIB * KIB)).toFixed(1) + " MiB";
+}
+function fmtWhen(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (isNaN(d)) return "—";
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+function fmtLoaded(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (isNaN(d)) return "—";
+  return d.toLocaleString();
+}
+function sum(map) {
+  let n = 0;
+  for (const k of Object.keys(map || {})) n += map[k];
+  return n;
+}
+
+// ---------- plain-language labels (mirrors the server's map) ----------
+const LABELS = {
+  email: "email addresses",
+  ipv4: "IPv4 addresses",
+  ipv6: "IPv6 addresses",
+  mac_address: "MAC addresses",
+  phone: "phone numbers",
+  ssn: "social security numbers",
+  credit_card: "credit card numbers",
+  api_key: "API keys",
+  db_url: "database connection strings",
+};
+function label(name) {
+  if (LABELS[name]) return LABELS[name];
+  const pretty = String(name).replace(/[_-]+/g, " ").trim();
+  return pretty ? pretty + "s" : "values";
+}
+
+// ---------- shared bits ----------
+function chip(text, cls) {
+  return el("span", { class: "chip" + (cls ? " " + cls : ""), text: text });
+}
+function stateChip(state) {
+  const cls = { ok: "ok", blocked: "bad", "upstream-error": "bad", "fail-closed": "warn", rejected: "warn" }[state] || "";
+  return chip(state, cls);
+}
+function showError(err) {
+  view.textContent = "";
+  view.append(el("div", { class: "error-banner", text: "Gateway unreachable or errored: " + err.message }));
+}
+function copyButton(text) {
+  return el("button", {
+    text: "Copy",
+    onclick: async function (ev) {
+      try {
+        await navigator.clipboard.writeText(text);
+        ev.target.textContent = "Copied";
+        setTimeout(function () { ev.target.textContent = "Copy"; }, 1200);
+      } catch (_) { ev.target.textContent = "Copy failed"; }
+    },
+  });
+}
+function downloadButton(text, name) {
+  return el("button", {
+    text: "Download",
+    onclick: function () {
+      const blob = new Blob([text], { type: "text/plain" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+    },
+  });
+}
+
+// ---------- router ----------
+let pollTimer = null;
+function stopPoll() {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+}
+function setPoll(fn, ms) {
+  stopPoll();
+  pollTimer = setInterval(fn, ms || 2000);
+}
+
+const ROUTES = [
+  [/^#\/overview$/, function () { return screenOverview(); }],
+  [/^#\/requests$/, function () { return screenRequests(); }],
+  [/^#\/request\/(\d+)$/, function (m) { return screenRequest(m[1]); }],
+  [/^#\/pad$/, function () { return screenPad(); }],
+];
+
+function route() {
+  const hash = location.hash || "#/overview";
+  for (const pair of ROUTES) {
+    const m = hash.match(pair[0]);
+    if (m) {
+      stopPoll();
+      view.textContent = "";
+      const active = hash.indexOf("#/request/") === 0 ? "#/requests" : hash;
+      document.querySelectorAll(".topbar nav a").forEach(function (a) {
+        a.classList.toggle("active", a.getAttribute("href") === active);
+      });
+      pair[1](m).catch(showError);
+      return;
+    }
+  }
+  location.hash = "#/overview";
+}
+
+// ---------- Overview ----------
+async function screenOverview() {
+  async function render() {
+    const d = await api("/api/overview");
+    const st = d.stats || {};
+    view.textContent = "";
+
+    // Status banner: is it running, is it capturing?
+    const capture = d.capture_mode === "session" || d.capture_mode === "persist";
+    const banner = el("div", { class: "banner" + (capture ? "" : " warn") },
+      el("span", { class: "state-line", text: d.health === "ok" ? "Gateway running" : "Gateway: " + d.health }),
+      chip("port " + (d.port || "—")),
+      chip(d.ollama_available ? "Ollama available" : "Ollama not available", d.ollama_available ? "ok" : "warn"),
+      chip("preset " + (d.preset || "—")),
+      chip("tabular " + (d.tabular_mode || "off")),
+      el("span", { class: "grow" }),
+      chip(capture ? ("capture: " + d.capture_mode) : "capture: off", capture ? "ok" : "warn"),
+      capture ? null : el("button", {
+        class: "primary",
+        text: "Enable session-only inspection",
+        onclick: async function () {
+          try {
+            await api("/api/capture", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ mode: "session" }),
+            });
+            await render();
+          } catch (err) { showError(err); }
+        },
+      }),
+    );
+    if (d.capture_mode === "off") {
+      banner.append(el("span", { class: "muted", text: "payloads are not recorded until you enable it" }));
+    }
+    view.append(banner);
+
+    // Headline counters — the leak-prevention story first.
+    view.append(el("div", { class: "counters" },
+      counter(sum(st.requests), "requests inspected", ""),
+      counter(sum(st.redactions), "values redacted", "ok"),
+      counter(st.blocked_requests, "requests blocked", "bad"),
+      counter(st.upstream_errors, "unanswered upstream", "bad"),
+      counter(st.fail_closed, "failed closed", "warn"),
+      counter(st.redaction_cache_hits, "cache hits", ""),
+    ));
+
+    // Agent × provider table.
+    view.append(el("h2", { text: "Requests by agent × provider" }));
+    view.append(kvTable(st.requests, "agent / provider"));
+
+    // Redactions by pattern with plain labels.
+    view.append(el("h2", { text: "Redactions by pattern" }));
+    const patRows = Object.keys(st.redactions || {}).sort().map(function (name) {
+      return { key: name + " — " + label(name), n: st.redactions[name] };
+    });
+    view.append(rowsTable(patRows));
+
+    // Tiers.
+    view.append(el("h2", { text: "Content blocks by tier" }));
+    const tierRows = Object.keys(st.tiers || {}).sort().map(function (name) {
+      return { key: name, n: st.tiers[name] };
+    });
+    view.append(rowsTable(tierRows.length ? tierRows : [{ key: "none yet", n: "" }]));
+
+    // Recent activity strip.
+    view.append(el("h2", { text: "Recent activity" }));
+    const recent = await api("/api/requests?limit=20");
+    view.append(requestsTable(recent.slice().reverse(), false));
+
+    footer.textContent = "";
+    footer.append(el("span", { class: "chips" },
+      chip("v " + (d.version || "?")),
+      chip("config loaded " + fmtLoaded(d.config_loaded_at)),
+      chip("records " + d.capture_stats.records + " · staged " + d.capture_stats.staged),
+    ));
+  }
+  await render();
+  setPoll(render, 2000);
+}
+
+function counter(n, l, cls) {
+  return el("div", { class: "counter" + (cls ? " " + cls : "") },
+    el("div", { class: "n", text: n === undefined || n === null ? "0" : String(n) }),
+    el("div", { class: "l", text: l }));
+}
+function rowsTable(rows) {
+  return el("table", null,
+    el("thead", null, el("tr", null,
+      el("th", { text: "what" }), el("th", { text: "count" }))),
+    el("tbody", null, rows.map(function (r) {
+      return el("tr", null, el("td", { text: r.key }), el("td", { class: "num", text: String(r.n) }));
+    })));
+}
+function kvTable(map, firstCol) {
+  const keys = Object.keys(map || {}).sort();
+  return el("table", null,
+    el("thead", null, el("tr", null, el("th", { text: firstCol }), el("th", { text: "requests" }))),
+    el("tbody", null, keys.length ? keys.map(function (k) {
+      return el("tr", null, el("td", { text: k }), el("td", { class: "num", text: String(map[k]) }));
+    }) : [el("tr", null, el("td", { text: "none yet" }), el("td", { text: "" }))]));
+}
+
+// ---------- Requests ----------
+async function screenRequests() {
+  let lastId = 0;
+  let agent = "", provider = "", state = "";
+  const seenAgents = new Set();
+  const seenProviders = new Set();
+
+  const selAgent = el("select", { onchange: function () { agent = selAgent.value; reload(); } });
+  const selProvider = el("select", { onchange: function () { provider = selProvider.value; reload(); } });
+  const selState = el("select", { onchange: function () { state = selState.value; reload(); } });
+  for (const s of ["", "ok", "blocked", "upstream-error", "fail-closed", "rejected"]) {
+    selState.append(el("option", { value: s, text: s || "any state" }));
+  }
+
+  const tbody = el("tbody");
+  const table = el("table", null,
+    el("thead", null, el("tr", null,
+      el("th", { text: "id" }), el("th", { text: "time" }), el("th", { text: "agent" }),
+      el("th", { text: "provider" }), el("th", { text: "model" }), el("th", { text: "state" }),
+      el("th", { text: "latency" }), el("th", { text: "redactions" }))),
+    tbody);
+
+  function learn(recs) {
+    for (const r of recs) {
+      seenAgents.add(r.agent); seenProviders.add(r.provider);
+    }
+    selAgent.textContent = ""; selProvider.textContent = "";
+    selAgent.append(el("option", { value: "", text: "any agent" }));
+    for (const a of Array.from(seenAgents).sort()) selAgent.append(el("option", { value: a, text: a }));
+    selAgent.value = agent;
+    selProvider.append(el("option", { value: "", text: "any provider" }));
+    for (const p of Array.from(seenProviders).sort()) selProvider.append(el("option", { value: p, text: p }));
+    selProvider.value = provider;
+  }
+
+  function rows(recs) {
+    return recs.map(function (r) {
+      return el("tr", {
+        class: "click",
+        onclick: function () { location.hash = "#/request/" + r.id; },
+      },
+        el("td", { text: "#" + r.id }),
+        el("td", { text: fmtWhen(r.completed_at || r.received_at) }),
+        el("td", { text: r.agent }),
+        el("td", { text: r.provider }),
+        el("td", { text: r.model || "—" }),
+        el("td", null, stateChip(r.state)),
+        el("td", { class: "num", text: r.latency_ms ? r.latency_ms + " ms" : "—" }),
+        el("td", { class: "num", text: String(sum(r.redactions)) }));
+    });
+  }
+
+  async function reload() {
+    const q = new URLSearchParams({ since: String(lastId), limit: "100" });
+    if (agent) q.set("agent", agent);
+    if (provider) q.set("provider", provider);
+    if (state) q.set("state", state);
+    const recs = await api("/api/requests?" + q.toString());
+    learn(recs);
+    if (recs.length) {
+      for (const r of recs) if (r.id > lastId) lastId = r.id;
+      if (tbody.children.length === 0) {
+        // Initial load: newest first.
+        for (const tr of rows(recs.slice().reverse())) tbody.append(tr);
+      } else {
+        // Incremental poll: prepend new records, newest on top.
+        for (const tr of rows(recs)) tbody.prepend(tr);
+      }
+      while (tbody.children.length > 300) tbody.lastChild.remove();
+    }
+  }
+
+  view.textContent = "";
+  view.append(
+    el("h2", { text: "Requests" }),
+    el("div", { class: "filters" },
+      el("label", { text: "agent" }), selAgent,
+      el("label", { text: "provider" }), selProvider,
+      el("label", { text: "state" }), selState,
+      el("span", { class: "muted", text: "2 s live poll" })),
+    table);
+  await reload();
+  setPoll(reload, 2000);
+}
+
+function requestsTable(recs, clickable) {
+  if (!recs.length) {
+    return el("p", { class: "muted", text: "no requests recorded yet — point an agent at the gateway" });
+  }
+  return el("table", null,
+    el("thead", null, el("tr", null,
+      el("th", { text: "id" }), el("th", { text: "time" }), el("th", { text: "agent" }),
+      el("th", { text: "state" }), el("th", { text: "latency" }))),
+    el("tbody", null, recs.map(function (r) {
+      return el("tr", {
+        class: clickable === false ? "" : "click",
+        onclick: clickable === false ? null : function () { location.hash = "#/request/" + r.id; },
+      },
+        el("td", { text: "#" + r.id }),
+        el("td", { text: fmtWhen(r.completed_at || r.received_at) }),
+        el("td", { text: r.agent + " → " + r.provider }),
+        el("td", null, stateChip(r.state)),
+        el("td", { class: "num", text: r.latency_ms ? r.latency_ms + " ms" : "—" }));
+    })));
+}
+
+// ---------- Inspector ----------
+const STAGES = [
+  { title: "1 · Received", idx: 0, mask: true },
+  { title: "2 · Forwarded", idx: 1, mask: false },
+  { title: "3 · Model reply", idx: 2, mask: false },
+  { title: "4 · Returned", idx: 3, mask: true },
+];
+
+async function screenRequest(id) {
+  const r = await api("/api/requests/" + id);
+
+  const head = el("div", { class: "banner" },
+    el("span", { class: "state-line", text: "Request #" + r.id + " — " + r.agent + " → " + r.provider + (r.model ? " (" + r.model + ")" : "") }),
+    stateChip(r.state),
+    chip(fmtWhen(r.received_at) + " → " + fmtWhen(r.completed_at)),
+    r.latency_ms ? chip(r.latency_ms + " ms") : null);
+
+  // Plain-language redaction chips.
+  const chipLine = el("div", { class: "chips mt" });
+  const names = Object.keys(r.redactions || {}).sort();
+  if (names.length) {
+    chipLine.append(el("span", { class: "muted", text: "replaced with tokens:" }));
+    for (const n of names) chipLine.append(chip(sum(r.redactions) && r.redactions[n] + " " + label(n), "warn"));
+  } else {
+    chipLine.append(chip("no redactions", "ok"));
+  }
+  if (r.tiers && r.tiers.blocked) chipLine.append(chip(r.tiers.blocked + " blocked block(s)", "bad"));
+
+  view.textContent = "";
+  view.append(head, chipLine);
+
+  if (!r.captured) {
+    view.append(el("p", { class: "muted mt", text: "Payload stages were not captured for this request (capture was off). Metadata above is complete; enable session capture on the Overview to record the four stages." }));
+    return;
+  }
+
+  const replyLines = r.stages && r.stages[2] ? String(r.stages[2].body).split("\n") : null;
+  view.append(el("div", { class: "panes" }, STAGES.map(function (s) {
+    return stagePane(r, s, replyLines);
+  })));
+
+  footer.textContent = "";
+  footer.append(chip("stage views capped at 64 KiB — true totals shown per pane"));
+}
+
+function stagePane(r, s, replyLines) {
+  const stage = r.stages ? r.stages[s.idx] : null;
+  const body = stage ? String(stage.body) : "";
+  const bytes = stage ? stage.bytes : 0;
+  const truncated = r.truncated ? r.truncated[s.idx] : false;
+  const empty = !stage || body === "";
+
+  const pane = el("div", { class: "pane" + (empty ? " empty" : "") });
+
+  const head = el("div", { class: "pane-head" },
+    el("span", { class: "title", text: s.title }),
+    el("span", { class: "meta", text: empty ? "" : (bytes ? fmtBytes(bytes) + (truncated ? " (view capped)" : "") : "") }),
+    empty ? null : copyButton(body),
+    empty ? null : downloadButton(body, "tidegate-request-" + r.id + "-stage" + (s.idx + 1) + ".txt"));
+
+  const stageBody = el("code", { class: "stage-body" });
+  if (empty) {
+    stageBody.textContent = stage ? "(empty stage)" : "(not captured)";
+  } else {
+    fillStage(stageBody, s, body, replyLines);
+  }
+  pane.append(head, stageBody);
+
+  if (!empty && s.mask) {
+    pane.classList.add("masked");
+    const note = el("span", { class: "mask-note", text: "masked — screenshots stay clean" });
+    pane.append(note);
+    head.append(el("button", {
+      "aria-pressed": "false",
+      text: "Reveal",
+      onclick: function (ev) {
+        const on = pane.classList.toggle("masked");
+        ev.currentTarget.setAttribute("aria-pressed", on ? "false" : "true");
+        ev.currentTarget.textContent = on ? "Reveal" : "Hide";
+        note.textContent = on ? "masked — screenshots stay clean" : "revealed — sensitive content visible";
+      },
+    }));
+  }
+  return pane;
+}
+
+// fillStage renders a stage body as line elements, textContent-only.
+// Forwarded: [TG:…] tokens highlighted. Returned: lines that differ
+// from the Model reply are marked as restored.
+function fillStage(node, s, body, replyLines) {
+  const lines = body.split("\n");
+  if (s.idx === 1) {
+    for (const line of lines) node.append(withTokens(line));
+  } else if (s.idx === 3 && replyLines && replyLines.length === lines.length) {
+    for (let i = 0; i < lines.length; i++) {
+      node.append(el("span", { class: "ln" + (lines[i] !== replyLines[i] ? " changed" : ""), text: lines[i] }));
+    }
+  } else {
+    for (const line of lines) node.append(el("span", { class: "ln", text: line }));
+  }
+}
+
+// withTokens splits a line on Tidegate tokens, building text nodes and
+// <mark> elements — never markup strings.
+function withTokens(line) {
+  const span = el("span", { class: "ln" });
+  const re = /\[TG:[^\]\s]*\]/g;
+  let last = 0, m;
+  while ((m = re.exec(line)) !== null) {
+    if (m.index > last) span.append(document.createTextNode(line.slice(last, m.index)));
+    span.append(el("mark", { class: "tok", text: m[0] }));
+    last = m.index + m[0].length;
+  }
+  if (last < line.length) span.append(document.createTextNode(line.slice(last)));
+  return span;
+}
+
+// ---------- Redaction Pad ----------
+async function screenPad() {
+  const input = el("textarea", { id: "pad-in", spellcheck: "false", placeholder: "Paste or type text, or drop a file here…" });
+  const out = el("code", { class: "stage-body", style: "display:none; min-height:6rem;" });
+  const chipLine = el("div", { class: "chips", style: "display:none;" });
+  const outWrap = el("div", { style: "display:none;" },
+    el("div", { class: "spread" },
+      el("h2", { text: "Result" }),
+      el("span", null, copyButton(""), downloadButton("", "tidegate-redacted.txt"))),
+    out, chipLine);
+  const buttonRow = el("div", { class: "spread" },
+    el("button", {
+      class: "primary",
+      text: "Redact",
+      onclick: doRedact,
+    }),
+    el("span", { class: "muted", text: "runs locally on the gateway's live config" }));
+
+  async function doRedact() {
+    const text = input.value;
+    if (!text.trim()) return;
+    try {
+      const resp = await api("/api/redact", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: text }),
+      });
+      out.textContent = "";
+      const inLines = text.split("\n");
+      const outLines = resp.redacted.split("\n");
+      // Simple line diff: mark output lines that differ from the input.
+      if (inLines.length === outLines.length) {
+        for (let i = 0; i < outLines.length; i++) {
+          out.append(el("span", { class: "ln" + (inLines[i] !== outLines[i] ? " changed" : ""), text: outLines[i] }));
+        }
+      } else {
+        for (const line of outLines) out.append(el("span", { class: "ln", text: line }));
+      }
+      chipLine.textContent = "";
+      if (resp.summary.length) {
+        for (const item of resp.summary) chipLine.append(chip(item.count + " " + item.label, "warn"));
+      } else {
+        chipLine.append(chip("nothing redacted", "ok"));
+      }
+      // Wire the copy/download buttons to this result.
+      const buttons = outWrap.querySelectorAll("button");
+      buttons[0].onclick = async function (ev) {
+        try { await navigator.clipboard.writeText(resp.redacted); ev.target.textContent = "Copied"; setTimeout(function () { ev.target.textContent = "Copy"; }, 1200); } catch (_) {}
+      };
+      buttons[1].onclick = function () {
+        const blob = new Blob([resp.redacted], { type: "text/plain" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "tidegate-redacted.txt";
+        a.click();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+      };
+      out.style.display = "";
+      outWrap.style.display = "";
+      chipLine.style.display = "";
+    } catch (err) {
+      view.textContent = "";
+      view.append(el("div", { class: "error-banner", text: "Redaction failed: " + err.message }));
+    }
+  }
+
+  view.textContent = "";
+  view.append(
+    el("h2", { text: "Redaction Pad" }),
+    el("p", { class: "pad-note", text: "No LLM request is made. Nothing leaves this machine. The input is not stored." }),
+    input, el("div", { class: "mt" }, buttonRow), el("div", { class: "mt" }, outWrap));
+
+  input.addEventListener("dragover", function (ev) {
+    ev.preventDefault();
+    input.classList.add("drop-active");
+  });
+  input.addEventListener("dragleave", function () { input.classList.remove("drop-active"); });
+  input.addEventListener("drop", function (ev) {
+    ev.preventDefault();
+    input.classList.remove("drop-active");
+    const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = function () {
+      input.value = String(reader.result).slice(0, 1024 * 1024);
+      doRedact();
+    };
+    reader.readAsText(f);
+  });
+  input.addEventListener("keydown", function (ev) {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") doRedact();
+  });
+}
+
+// ---------- boot ----------
+window.addEventListener("hashchange", route);
+route();
+})();
