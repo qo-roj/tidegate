@@ -26,11 +26,20 @@ import (
 // safe so the gateway can run without one.
 type Store struct {
 	db      *sql.DB
-	queue   chan RequestRecord
+	queue   chan storeItem
 	done    chan struct{}
 	wg      sync.WaitGroup
 	dropped int64 // atomic counter for dropped records
 	ttl     time.Duration
+}
+
+// storeItem pairs a record with an optional flush barrier: when ack is
+// non-nil the writer closes it instead of writing, and the enqueuer
+// learns that everything before this point has been written (or
+// dropped) — Rotate's export needs that settled-database guarantee.
+type storeItem struct {
+	rec RequestRecord
+	ack chan struct{}
 }
 
 // OpenStore opens (or creates) the capture database at dbPath and starts
@@ -99,7 +108,7 @@ func OpenStore(dbPath string, ttl time.Duration) (*Store, error) {
 
 	s := &Store{
 		db:    db,
-		queue: make(chan RequestRecord, 1024),
+		queue: make(chan storeItem, 1024),
 		done:  make(chan struct{}),
 		ttl:   ttl,
 	}
@@ -134,7 +143,9 @@ func (s *Store) Record(rec RequestRecord) {
 				stages[i].Bytes = len(stages[i].Body)
 			}
 			if len(stages[i].Body) > DefaultMaxStageBytes {
-				stages[i].Body = stages[i].Body[:DefaultMaxStageBytes]
+				// Clone, not slice: a sliced string keeps the whole
+				// original body alive on the heap (review round).
+				stages[i].Body = strings.Clone(stages[i].Body[:DefaultMaxStageBytes])
 				stages[i].Bytes = max(stages[i].Bytes, len(stages[i].Body))
 				rec.Truncated[i] = true
 			}
@@ -142,7 +153,7 @@ func (s *Store) Record(rec RequestRecord) {
 		rec.Stages = &stages // defensive copy: the queue must not alias the ring
 	}
 	select {
-	case s.queue <- rec:
+	case s.queue <- storeItem{rec: rec}:
 	default:
 		atomic.AddInt64(&s.dropped, 1)
 	}
@@ -176,20 +187,43 @@ func (s *Store) writer() {
 
 	for {
 		select {
-		case rec := <-s.queue:
-			if _, err := stmt.Exec(insertArgs(rec)...); err != nil {
+		case item := <-s.queue:
+			if item.ack != nil {
+				close(item.ack)
+				continue
+			}
+			if _, err := stmt.Exec(insertArgs(item.rec)...); err != nil {
 				continue // individual write failure — keep processing
 			}
 		case <-s.done:
 			for {
 				select {
-				case rec := <-s.queue:
-					stmt.Exec(insertArgs(rec)...)
+				case item := <-s.queue:
+					if item.ack != nil {
+						close(item.ack)
+						continue
+					}
+					stmt.Exec(insertArgs(item.rec)...)
 				default:
 					return
 				}
 			}
 		}
+	}
+}
+
+// flush blocks until every record enqueued before this call has been
+// written or dropped, so Export/Rotate see a settled database —
+// without it, records still in the async queue could be deleted by the
+// rotate without ever appearing in the export (review round, deepseek).
+// The bounded wait keeps a wedged writer from hanging the operator.
+func (s *Store) flush() {
+	ack := make(chan struct{})
+	select {
+	case s.queue <- storeItem{ack: ack}:
+		<-ack
+	case <-time.After(5 * time.Second):
+		// writer wedged — the drop counter tells the story
 	}
 }
 
@@ -289,8 +323,11 @@ func (s *Store) Query(agent string, since time.Time, limit int) ([]RequestRecord
 	if s == nil {
 		return nil, nil
 	}
-	if limit <= 0 || limit > 10000 {
+	if limit <= 0 {
 		limit = 100
+	}
+	if limit > 10000 {
+		limit = 10000
 	}
 
 	q := `SELECT id, received_at, completed_at, agent, provider, model, state,
@@ -361,6 +398,9 @@ func (s *Store) Query(agent string, since time.Time, limit int) ([]RequestRecord
 
 		recs = append(recs, rec)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("scanning capture db: %w", err)
+	}
 	return recs, nil
 }
 
@@ -388,7 +428,8 @@ func (s *Store) Export(path string, since time.Time) (int, error) {
 		return 0, fmt.Errorf("querying for export: %w", err)
 	}
 
-	f, err := os.Create(path)
+	// 0600 like the database itself: exports carry captured payloads.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return 0, fmt.Errorf("creating export file: %w", err)
 	}
@@ -410,6 +451,10 @@ func (s *Store) Rotate(exportPath string, since time.Time) (int, error) {
 	if s == nil {
 		return 0, fmt.Errorf("capture store is not open")
 	}
+	// Settle the async writer first: otherwise records still queued can
+	// land between Export and DELETE — rotated out without being
+	// exported (review round, deepseek).
+	s.flush()
 	count, err := s.Export(exportPath, since)
 	if err != nil {
 		return 0, err
@@ -492,6 +537,9 @@ func (s *Store) queryAll(agent string, since time.Time) ([]RequestRecord, error)
 		}
 
 		recs = append(recs, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("scanning capture db: %w", err)
 	}
 	return recs, nil
 }

@@ -33,7 +33,7 @@ func cmdDashboard(args []string) {
 		os.Exit(1)
 	}
 
-	url := fmt.Sprintf("http://127.0.0.1:%d/ui", cfg.Gateway.Port)
+	url := dashboardURL(cfg)
 	listening := gatewayListening(fmt.Sprintf("127.0.0.1:%d", cfg.Gateway.Port))
 
 	fmt.Println("🦞 Tidegate dashboard")
@@ -60,6 +60,18 @@ func cmdDashboard(args []string) {
 		os.Exit(1)
 	}
 	fmt.Printf("  Opening:  %s\n", argv[0])
+}
+
+// dashboardURL builds the dashboard's address from the loaded config:
+// the configured [gateway] port, https when TLS is configured (a
+// http:// URL against the HTTPS listener is a guaranteed protocol
+// downgrade in the browser).
+func dashboardURL(cfg *config.AppConfig) string {
+	scheme := "http"
+	if cfg.Gateway.CertFile != "" {
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://127.0.0.1:%d/ui", scheme, cfg.Gateway.Port)
 }
 
 // browserCommand returns the argv that opens url in the OS browser for

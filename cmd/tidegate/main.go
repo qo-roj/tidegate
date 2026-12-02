@@ -305,7 +305,11 @@ func cmdStart(args []string) {
 	if dashPort == 0 {
 		dashPort = 8842
 	}
-	fmt.Printf("   Dashboard: http://127.0.0.1:%d/ui (capture: %s)\n", dashPort, dashMode)
+	dashScheme := "http"
+	if cfg.Gateway.CertFile != "" {
+		dashScheme = "https"
+	}
+	fmt.Printf("   Dashboard: %s://127.0.0.1:%d/ui (capture: %s)\n", dashScheme, dashPort, dashMode)
 
 	// Initialize router
 	router := route.New(cfg.RuleSet, ollamaClient, auditLog).WithVault(v)

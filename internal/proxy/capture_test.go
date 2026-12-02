@@ -338,3 +338,118 @@ func TestCaptureNilRegistryNoPanic(t *testing.T) {
 	srvNoRouter := &Server{Router: nil}
 	srvNoRouter.handleProxy(httptest.NewRecorder(), req)
 }
+
+// cutTransport rewrites proxy requests to a dedicated misbehaving
+// upstream, mirroring mockTransport's URL rewrite.
+type cutTransport struct{ server *httptest.Server }
+
+func (c cutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req.URL.Scheme = "http"
+	req.URL.Host = strings.TrimPrefix(c.server.URL, "http://")
+	req.RequestURI = ""
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// pollErrorAuditRows polls the async audit writer until at least one
+// forward/error row lands (or the deadline passes), returning the count.
+func pollErrorAuditRows(t *testing.T, srv *Server) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		entries, err := srv.AuditLog.Query("", time.Now().Add(-time.Hour), 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, e := range entries {
+			if e.Action == "forward" && e.Tier == "error" {
+				n++
+			}
+		}
+		if n > 0 || time.Now().After(deadline) {
+			return n
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestCaptureUpstreamCutMidResponseBatch: an upstream that dies mid-body
+// (declared Content-Length never delivered) is recorded upstream-error
+// with a forward/error audit row — not marked ok (review round,
+// deepseek #1: read failures used to fall through to StateOK).
+func TestCaptureUpstreamCutMidResponseBatch(t *testing.T) {
+	srv, _, reg := makeCaptureServer(t)
+
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", "1000")
+		w.Write([]byte(`{"partial": true`))
+	}))
+	t.Cleanup(cut.Close)
+
+	saved := upstreamClient
+	upstreamClient = &http.Client{Transport: cutTransport{cut}}
+	t.Cleanup(func() { upstreamClient = saved })
+
+	req := makeChatRequest(t, makeChatBody(t, []map[string]interface{}{
+		{"role": "user", "content": "hello"},
+	}), "openai")
+	rec := httptest.NewRecorder()
+	srv.handleProxy(rec, req)
+
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("expected 502, got %d", rec.Code)
+	}
+	records := reg.List(0, "", "", "", 100)
+	if len(records) != 1 {
+		t.Fatalf("%d records, want 1", len(records))
+	}
+	if records[0].State != capture.StateUpstreamErr {
+		t.Errorf("state = %s, want upstream-error", records[0].State)
+	}
+	if records[0].Stages == nil || records[0].Stages[capture.StageModelReply].Body != "" {
+		t.Errorf("ModelReply should stay empty on a cut response: %+v", records[0].Stages)
+	}
+	if n := pollErrorAuditRows(t, srv); n != 1 {
+		t.Errorf("want exactly 1 forward/error audit row, got %d", n)
+	}
+}
+
+// TestCaptureUpstreamCutMidResponseStream: an SSE stream that aborts
+// mid-chunk is recorded upstream-error, not ok.
+func TestCaptureUpstreamCutMidResponseStream(t *testing.T) {
+	srv, _, reg := makeCaptureServer(t)
+
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("data: {\"delta\":"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		panic(http.ErrAbortHandler) // connection cut mid-stream
+	}))
+	t.Cleanup(cut.Close)
+
+	saved := upstreamClient
+	upstreamClient = &http.Client{Transport: cutTransport{cut}}
+	t.Cleanup(func() { upstreamClient = saved })
+
+	req := makeChatRequest(t, makeChatBody(t, []map[string]interface{}{
+		{"role": "user", "content": "hello"},
+	}), "openai")
+	rec := httptest.NewRecorder()
+	srv.handleProxy(rec, req)
+
+	// Headers were already flushed — assert on the record, not rec.Code.
+	records := reg.List(0, "", "", "", 100)
+	if len(records) != 1 {
+		t.Fatalf("%d records, want 1", len(records))
+	}
+	if records[0].State != capture.StateUpstreamErr {
+		t.Errorf("state = %s, want upstream-error", records[0].State)
+	}
+	if n := pollErrorAuditRows(t, srv); n != 1 {
+		t.Errorf("want exactly 1 forward/error audit row, got %d", n)
+	}
+}

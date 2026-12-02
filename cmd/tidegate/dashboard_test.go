@@ -36,7 +36,7 @@ func TestDashboardURLFromConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := fmt.Sprintf("http://127.0.0.1:%d/ui", cfg.Gateway.Port), "http://127.0.0.1:18999/ui"; got != want {
+	if got, want := dashboardURL(cfg), "http://127.0.0.1:18999/ui"; got != want {
 		t.Errorf("URL from config: got %s, want %s", got, want)
 	}
 
@@ -46,6 +46,16 @@ func TestDashboardURLFromConfig(t *testing.T) {
 	}
 	if cfg.Gateway.Port != 17777 {
 		t.Errorf("port override: got %d, want 17777", cfg.Gateway.Port)
+	}
+
+	// TLS listener: the URL must speak https, not http.
+	cfg, err = config.Load(0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Gateway.CertFile = "/tmp/some-cert.pem"
+	if got, want := dashboardURL(cfg), "https://127.0.0.1:18999/ui"; got != want {
+		t.Errorf("URL with TLS: got %s, want %s", got, want)
 	}
 }
 

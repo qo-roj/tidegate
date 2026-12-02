@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"strings"
 	"sync"
 )
 
@@ -163,7 +164,12 @@ func (r *Registry) Record(rec RequestRecord) int64 {
 				rec.Stages[i].Bytes = len(rec.Stages[i].Body)
 			}
 			if len(rec.Stages[i].Body) > r.maxStage {
-				rec.Stages[i].Body = rec.Stages[i].Body[:r.maxStage]
+				// strings.Clone, not a plain slice: strings share
+				// backing arrays, so a sliced view would keep the
+				// entire uncapped body alive — the ring's byte
+				// budget must bound what the heap retains, not
+				// just what we count (review round, deepseek).
+				rec.Stages[i].Body = strings.Clone(rec.Stages[i].Body[:r.maxStage])
 				rec.Truncated[i] = true
 			}
 		}
@@ -257,8 +263,13 @@ func (r *Registry) List(since int64, agent, provider, state string, limit int) [
 	if r == nil {
 		return nil
 	}
-	if limit <= 0 || limit > 10000 {
+	// Cap at 10000 as documented — an over-large request clamps, it
+	// does not collapse to the default (review round, deepseek).
+	if limit <= 0 {
 		limit = 100
+	}
+	if limit > 10000 {
+		limit = 10000
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

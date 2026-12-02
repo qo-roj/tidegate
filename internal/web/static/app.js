@@ -133,6 +133,7 @@ function downloadButton(text, name) {
 
 // ---------- router ----------
 let pollTimer = null;
+let epoch = 0; // bumped on every route change
 function stopPoll() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
@@ -149,6 +150,7 @@ const ROUTES = [
 ];
 
 function route() {
+  epoch++;
   const hash = location.hash || "#/overview";
   for (const pair of ROUTES) {
     const m = hash.match(pair[0]);
@@ -168,6 +170,8 @@ function route() {
 
 // ---------- Overview ----------
 async function screenOverview() {
+  const my = epoch; // stale-screen guard: navigation during the first
+  // load must not re-arm this screen's poll afterwards
   async function render() {
     const d = await api("/api/overview");
     const st = d.stats || {};
@@ -244,6 +248,7 @@ async function screenOverview() {
     ));
   }
   await render();
+  if (epoch !== my) return;
   setPoll(render, 2000);
 }
 
@@ -271,14 +276,23 @@ function kvTable(map, firstCol) {
 
 // ---------- Requests ----------
 async function screenRequests() {
+  const my = epoch; // stale-screen guard (see screenOverview)
   let lastId = 0;
   let agent = "", provider = "", state = "";
   const seenAgents = new Set();
   const seenProviders = new Set();
 
-  const selAgent = el("select", { onchange: function () { agent = selAgent.value; reload(); } });
-  const selProvider = el("select", { onchange: function () { provider = selProvider.value; reload(); } });
-  const selState = el("select", { onchange: function () { state = selState.value; reload(); } });
+  // Changing a filter is a new query: reset the cursor and the table,
+  // or the since-poll would only ever see records newer than the
+  // previous filter's high-water mark (review round, deepseek).
+  function refilter() {
+    lastId = 0;
+    tbody.textContent = "";
+    reload();
+  }
+  const selAgent = el("select", { onchange: function () { agent = selAgent.value; refilter(); } });
+  const selProvider = el("select", { onchange: function () { provider = selProvider.value; refilter(); } });
+  const selState = el("select", { onchange: function () { state = selState.value; refilter(); } });
   for (const s of ["", "ok", "blocked", "upstream-error", "fail-closed", "rejected"]) {
     selState.append(el("option", { value: s, text: s || "any state" }));
   }
@@ -351,6 +365,7 @@ async function screenRequests() {
       el("span", { class: "muted", text: "2 s live poll" })),
     table);
   await reload();
+  if (epoch !== my) return;
   setPoll(reload, 2000);
 }
 

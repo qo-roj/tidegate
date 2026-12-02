@@ -49,6 +49,7 @@ type overview struct {
 	CaptureMode    string         `json:"capture_mode"`
 	Persisted      bool           `json:"capture_persisted"`
 	Capture        capture.Stats  `json:"capture_stats"`
+	StoreDropped   int64          `json:"store_dropped,omitempty"`
 	Stats          interface{}    `json:"stats"`
 	Audit1h        *audit.Summary `json:"audit_1h"`
 	Audit24h       *audit.Summary `json:"audit_24h"`
@@ -71,6 +72,7 @@ func (d *Deps) handleOverview(w http.ResponseWriter, r *http.Request) {
 		CaptureMode:    liveMode,
 		Persisted:      d.Store != nil,
 		Capture:        d.Registry.Stats(),
+		StoreDropped:   d.Store.DroppedCount(), // nil-safe: 0 when no store
 	}
 	if d.Config != nil {
 		resp.Preset = d.Config.Gateway.Preset
@@ -257,6 +259,12 @@ func (d *Deps) handleCapture(w http.ResponseWriter, r *http.Request) {
 		Mode string `json:"mode"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		if strings.Contains(err.Error(), "body too large") {
+			// 413 like the pad — a capped body is not a malformed one
+			// (review round, deepseek).
+			writeErr(w, http.StatusRequestEntityTooLarge, "input capped at 4 KiB")
+			return
+		}
 		writeErr(w, http.StatusBadRequest, "invalid JSON body: {\"mode\": \"session|off\"}")
 		return
 	}

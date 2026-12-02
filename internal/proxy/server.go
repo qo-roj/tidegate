@@ -11,6 +11,7 @@ package proxy
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -408,17 +409,37 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	contentType := resp.Header.Get("Content-Type")
 	isStreaming := strings.Contains(contentType, "text/event-stream")
 
+	var readFailed bool
 	if isStreaming {
-		s.handleStreamingResponse(w, resp, ctx, &creq)
+		readFailed = s.handleStreamingResponse(w, resp, ctx, &creq)
 	} else {
-		s.handleBatchResponse(w, resp, ctx, &creq)
+		readFailed = s.handleBatchResponse(w, resp, ctx, &creq)
 	}
 
 	// Blocked is a property of the content, not the transport: a blocked
-	// request that still got its response is recorded as blocked.
+	// request that still got its response is recorded as blocked. A
+	// mid-response read failure outranks both: the call was never
+	// answered, and it is recorded and audited like a dial failure (D4)
+	// so `tidegate audit` and the dashboard agree.
 	state := capture.StateOK
 	if blocked {
 		state = capture.StateBlocked
+	}
+	if readFailed {
+		state = capture.StateUpstreamErr
+		if s.Metrics != nil {
+			s.Metrics.IncUpstreamError()
+		}
+		if s.AuditLog != nil {
+			s.AuditLog.Record(audit.Entry{
+				Agent:    agent,
+				Provider: provider,
+				Action:   "forward",
+				Target:   r.URL.Path,
+				Tier:     "error",
+				Notes:    "upstream error: response stream cut short",
+			})
+		}
 	}
 	s.completeRequest(&creq, state)
 }
@@ -447,11 +468,14 @@ func isHopByHop(headerName string) bool {
 }
 
 // handleBatchResponse handles non-streaming responses.
-func (s *Server) handleBatchResponse(w http.ResponseWriter, resp *http.Response, ctx *route.RequestContext, creq *capture.RequestRecord) {
+// handleBatchResponse handles non-streaming responses. It reports
+// whether the upstream connection died before the response body was
+// fully read.
+func (s *Server) handleBatchResponse(w http.ResponseWriter, resp *http.Response, ctx *route.RequestContext, creq *capture.RequestRecord) (readFailed bool) {
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		http.Error(w, "reading upstream response", http.StatusBadGateway)
-		return
+		return true
 	}
 
 	// Reverse-map tokens in the response using the per-request context
@@ -466,18 +490,20 @@ func (s *Server) handleBatchResponse(w http.ResponseWriter, resp *http.Response,
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(processed)))
 	w.WriteHeader(resp.StatusCode)
 	w.Write(processed)
+	return false
 }
 
 // handleStreamingResponse handles SSE streaming responses.
 // It pipes chunks through the stream redactor for token reverse-mapping.
 // The StreamRedactor is created once per response to maintain the boundary
 // buffer across chunks.
-func (s *Server) handleStreamingResponse(w http.ResponseWriter, resp *http.Response, ctx *route.RequestContext, creq *capture.RequestRecord) {
+// handleStreamingResponse handles SSE streaming responses. It reports
+// whether the upstream stream ended with an error rather than EOF.
+func (s *Server) handleStreamingResponse(w http.ResponseWriter, resp *http.Response, ctx *route.RequestContext, creq *capture.RequestRecord) (readFailed bool) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		// Fallback to batch mode if flushing not supported
-		s.handleBatchResponse(w, resp, ctx, creq)
-		return
+		return s.handleBatchResponse(w, resp, ctx, creq)
 	}
 
 	// Copy response headers — hop-by-hop and Content-Length stripped
@@ -518,6 +544,9 @@ func (s *Server) handleStreamingResponse(w http.ResponseWriter, resp *http.Respo
 			flusher.Flush()
 		}
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				readFailed = true
+			}
 			break
 		}
 	}
@@ -541,6 +570,7 @@ func (s *Server) handleStreamingResponse(w http.ResponseWriter, resp *http.Respo
 		creq.Stages[capture.StageReturned] = capture.StageData{Body: string(retBuf), Bytes: retLen}
 		creq.Truncated[capture.StageReturned] = retLen > len(retBuf)
 	}
+	return readFailed
 }
 
 // captureEnabled reports whether payload stages are recorded this

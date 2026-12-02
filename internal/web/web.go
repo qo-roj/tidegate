@@ -54,9 +54,11 @@ func Mount(mux *http.ServeMux, deps *Deps) {
 		files.ServeHTTP(w, r)
 	})
 
-	mux.HandleFunc("/ui", func(w http.ResponseWriter, r *http.Request) {
+	// The redirect is guarded too — /ui is not a loopback-exempt
+	// endpoint, it just points at one (review round, deepseek).
+	mux.HandleFunc("/ui", guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/ui/", http.StatusFound)
-	})
+	})).ServeHTTP)
 	mux.Handle("/ui/", guard(ui))
 	mux.Handle("/api/", guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		deps.serveAPI(w, r)
@@ -76,6 +78,9 @@ func Mount(mux *http.ServeMux, deps *Deps) {
 // feature with real authentication, not a config toggle.
 func guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Every guarded response — assets, JSON, errors, redirects —
+		// carries no-store; the dashboard is live operational data.
+		w.Header().Set("Cache-Control", "no-store")
 		if !isLoopbackAddr(r.RemoteAddr) {
 			http.Error(w, "dashboard is loopback-only", http.StatusForbidden)
 			return
