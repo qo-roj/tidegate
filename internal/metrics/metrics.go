@@ -294,7 +294,9 @@ func writeSimple(b *strings.Builder, name, typ, help string, v int64) {
 	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s %s\n%s %d\n", name, help, name, typ, name, v)
 }
 
-type statsJSON struct {
+// Stats is the /stats counter snapshot, shared by the metrics listener
+// and the dashboard overview.
+type Stats struct {
 	UptimeSeconds     int64            `json:"uptime_seconds"`
 	Requests          map[string]int64 `json:"requests"`
 	Redactions        map[string]int64 `json:"redactions"`
@@ -310,11 +312,13 @@ type statsJSON struct {
 	VaultCacheEntries int64            `json:"vault_cache_entries"`
 }
 
-func (m *Registry) writeJSON(w http.ResponseWriter) {
+// Snapshot returns the current counters as data — the metrics listener
+// and the dashboard overview both render from this.
+func (m *Registry) Snapshot() Stats {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	out := statsJSON{
+	out := Stats{
 		UptimeSeconds:   int64(time.Since(m.start).Seconds()),
 		Requests:        map[string]int64{},
 		Redactions:      map[string]int64{},
@@ -348,7 +352,10 @@ func (m *Registry) writeJSON(w http.ResponseWriter) {
 			out.VaultCacheEntries = cached
 		}
 	}
+	return out
+}
 
+func (m *Registry) writeJSON(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(out)
+	_ = json.NewEncoder(w).Encode(m.Snapshot())
 }

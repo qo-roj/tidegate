@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/qo-roj/tidegate/internal/audit"
+	"github.com/qo-roj/tidegate/internal/capture"
 	"github.com/qo-roj/tidegate/internal/config"
 	"github.com/qo-roj/tidegate/internal/metrics"
 	"github.com/qo-roj/tidegate/internal/ollama"
@@ -23,6 +24,7 @@ import (
 	"github.com/qo-roj/tidegate/internal/rules"
 	"github.com/qo-roj/tidegate/internal/tabular"
 	"github.com/qo-roj/tidegate/internal/vault"
+	"github.com/qo-roj/tidegate/internal/web"
 )
 
 // Version is set at build time via -ldflags.
@@ -105,6 +107,7 @@ func cmdStart(args []string) {
 	allowUnauth := fs.Bool("allow-unauth", false, "Serve on a non-loopback bind WITHOUT client keys (acknowledged risk: anyone on the network can use the gateway)")
 	metricsAddr := fs.String("metrics-addr", "", "Prometheus/JSON metrics listen address (default: 127.0.0.1:9116)")
 	noMetrics := fs.Bool("no-metrics", false, "Disable the metrics listener")
+	captureMode := fs.String("capture", "", "Payload capture mode: off, session or persist (overrides [dashboard] capture)")
 	vaultTTL := fs.Int("vault-ttl-hours", 0, "Hours a redaction token stays resolvable (default: 24)")
 	fs.Parse(args)
 
@@ -257,6 +260,50 @@ func cmdStart(args []string) {
 		fmt.Printf("   Metrics: http://%s/metrics\n", cfg.Gateway.MetricsAddr)
 	}
 
+	// Dashboard capture: the registry ALWAYS records request metadata
+	// (spec §5.2) — payload stages need session/persist, and the
+	// persisted store is an explicit config/flag choice only.
+	dashMode := cfg.Dashboard.Capture
+	if dashMode == "" {
+		dashMode = "off"
+	}
+	if *captureMode != "" {
+		switch *captureMode {
+		case "off", "session", "persist":
+			dashMode = *captureMode
+		default:
+			fmt.Fprintf(os.Stderr, "Error: --capture must be off, session or persist (got %q)\n", *captureMode)
+			os.Exit(1)
+		}
+	}
+	dashReg := capture.New(capture.Options{
+		MaxRequests:     cfg.Dashboard.MaxRequests,
+		PayloadRequests: cfg.Dashboard.PayloadRequests,
+		MaxStageBytes:   cfg.Dashboard.MaxStageBytes,
+	})
+	var dashStore *capture.Store
+	if dashMode == "session" || dashMode == "persist" {
+		dashReg.SetMode(capture.ModeSession)
+	}
+	if dashMode == "persist" {
+		ttl := 24 * time.Hour
+		if cfg.Dashboard.PersistTTLHours > 0 {
+			ttl = time.Duration(cfg.Dashboard.PersistTTLHours) * time.Hour
+		}
+		var serr error
+		dashStore, serr = capture.OpenStore(filepath.Join(dataDir, "capture.db"), ttl)
+		if serr != nil {
+			fmt.Fprintf(os.Stderr, "Error opening capture store: %v\n", serr)
+			os.Exit(1)
+		}
+		defer dashStore.Close()
+	}
+	dashPort := cfg.Gateway.Port
+	if dashPort == 0 {
+		dashPort = 8842
+	}
+	fmt.Printf("   Dashboard: http://127.0.0.1:%d/ui (capture: %s)\n", dashPort, dashMode)
+
 	// Initialize router
 	router := route.New(cfg.RuleSet, ollamaClient, auditLog).WithVault(v)
 	if tabOpts != nil {
@@ -271,6 +318,20 @@ func cmdStart(args []string) {
 	srv.RequireKey = *requireKey
 	srv.Vault = v
 	srv.Metrics = reg
+	srv.Registry = dashReg
+	srv.CaptureStore = dashStore
+	srv.Dashboard = &web.Deps{
+		Registry:        dashReg,
+		Store:           dashStore,
+		AuditLog:        auditLog,
+		Metrics:         reg,
+		Config:          cfg,
+		Version:         Version,
+		ConfigLoadedAt:  time.Now(),
+		Port:            dashPort,
+		CaptureMode:     dashMode,
+		OllamaAvailable: func() bool { return ollamaClient.Available() },
+	}
 	for _, c := range cfg.Clients {
 		srv.Clients = append(srv.Clients, proxy.Client{Name: c.Name, Key: c.Key})
 	}

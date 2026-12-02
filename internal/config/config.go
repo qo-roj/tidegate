@@ -90,12 +90,13 @@ type Tabular struct {
 
 // AppConfig is the fully resolved configuration.
 type AppConfig struct {
-	Gateway Gateway
-	Cloud   Cloud
-	Local   Local
-	Tabular Tabular
-	Clients []Client // gateway-mode clients, in config order
-	RuleSet *rules.RuleSet
+	Gateway   Gateway
+	Cloud     Cloud
+	Local     Local
+	Tabular   Tabular
+	Dashboard Dashboard
+	Clients   []Client // gateway-mode clients, in config order
+	RuleSet   *rules.RuleSet
 }
 
 // Options converts the config section into tabular options. The salt is not
@@ -143,6 +144,35 @@ func (c *AppConfig) TabularOptions() (*tabular.Options, tabular.Mode, error) {
 	}
 	opts.Salt = salt
 	return &opts, mode, nil
+}
+
+// Dashboard holds the [dashboard] section: the web UI's runtime knobs.
+// Zero values mean "defaults" — capture off (D1), registry default
+// sizing, 24 h persisted TTL.
+type Dashboard struct {
+	Capture         string // off | session | persist
+	MaxRequests     int
+	PayloadRequests int
+	MaxStageBytes   int
+	PersistTTLHours int
+}
+
+// Validate checks the [dashboard] section at load time, so an unknown
+// capture mode fails loudly instead of silently recording nothing (or,
+// worse, everything).
+func (d Dashboard) Validate() error {
+	switch strings.ToLower(strings.TrimSpace(d.Capture)) {
+	case "", "off", "session", "persist":
+	default:
+		return fmt.Errorf("dashboard: unknown capture mode %q (want off, session or persist)", d.Capture)
+	}
+	if d.MaxRequests < 0 || d.PayloadRequests < 0 || d.MaxStageBytes < 0 || d.PersistTTLHours < 0 {
+		return fmt.Errorf("dashboard: sizing values must not be negative")
+	}
+	if d.PersistTTLHours > 8760 {
+		return fmt.Errorf("dashboard: persist_ttl_hours capped at 8760 (one year), got %d", d.PersistTTLHours)
+	}
+	return nil
 }
 
 // knownGeneralizers are the names accepted in [tabular] disable.
@@ -372,6 +402,12 @@ func Load(cliPort int, cliPreset string) (*AppConfig, error) {
 		return nil, err
 	}
 
+	// [dashboard] likewise: an unknown capture mode must fail here, not
+	// silently record nothing (or everything) at runtime.
+	if err := cfg.Dashboard.Validate(); err != nil {
+		return nil, err
+	}
+
 	return cfg, nil
 }
 
@@ -477,6 +513,27 @@ func applyGatewayBytes(cfg *AppConfig, data []byte) {
 				cfg.Tabular.Drop = splitCSVList(v)
 			case "disable":
 				cfg.Tabular.Disable = splitCSVList(v)
+			}
+		case "dashboard":
+			switch k {
+			case "capture":
+				cfg.Dashboard.Capture = strings.ToLower(v)
+			case "max_requests":
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					cfg.Dashboard.MaxRequests = n
+				}
+			case "payload_requests":
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					cfg.Dashboard.PayloadRequests = n
+				}
+			case "max_stage_bytes":
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					cfg.Dashboard.MaxStageBytes = n
+				}
+			case "persist_ttl_hours":
+				if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 8760 {
+					cfg.Dashboard.PersistTTLHours = n
+				}
 			}
 		}
 	}

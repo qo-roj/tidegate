@@ -25,6 +25,7 @@ import (
 	"github.com/qo-roj/tidegate/internal/metrics"
 	"github.com/qo-roj/tidegate/internal/route"
 	"github.com/qo-roj/tidegate/internal/vault"
+	"github.com/qo-roj/tidegate/internal/web"
 )
 
 // UpstreamRoutes maps path prefixes to upstream API hosts.
@@ -94,6 +95,12 @@ type Server struct {
 	// request for the dashboard. Nil-safe: every capture call no-ops
 	// without it, so non-dashboard setups are unchanged.
 	Registry *capture.Registry
+	// CaptureStore, when set, persists every completed record to
+	// capture.db (capture mode "persist"). Nil-safe like Registry.
+	CaptureStore *capture.Store
+	// Dashboard, when set, mounts the loopback-guarded /ui + /api
+	// endpoints in Start(). Nil = no dashboard.
+	Dashboard *web.Deps
 }
 
 // Client is one authorized gateway client (pre-shared key).
@@ -163,6 +170,9 @@ func (s *Server) authorize(r *http.Request) (string, bool) {
 func (s *Server) Start() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", s.HealthCheck)
+	if s.Dashboard != nil {
+		web.Mount(mux, s.Dashboard)
+	}
 	mux.HandleFunc("/", s.handleProxy)
 
 	addr := s.listenAddr()
@@ -556,7 +566,13 @@ func (s *Server) completeRequest(creq *capture.RequestRecord, state string) {
 		creq.ReceivedAt = creq.CompletedAt
 	}
 	creq.LatencyMs = creq.CompletedAt.Sub(creq.ReceivedAt).Milliseconds()
-	s.Registry.Record(*creq)
+	// The registry assigns the final ID; keep the store's copy in sync.
+	if id := s.Registry.Record(*creq); id != 0 {
+		creq.ID = id
+	}
+	if s.CaptureStore != nil {
+		s.CaptureStore.Record(*creq)
+	}
 }
 
 // extractModel pulls the top-level "model" field from a JSON request body

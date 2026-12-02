@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tidegate Dashboard</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:44rem;margin:4rem auto;padding:0 1rem;color:#222;line-height:1.5}
+code{background:#f2f2f2;padding:.1em .35em;border-radius:3px;font-size:.95em}
+li{margin:.3em 0}
+</style>
+</head>
+<body>
+<h1>Tidegate Dashboard</h1>
+<p>The full interface ships with the next task. The API is live and loopback-only:</p>
+<ul>
+<li><code>GET /api/overview</code> — status, counters, audit summaries</li>
+<li><code>GET /api/requests</code> — recent request records (<code>?since=&amp;agent=&amp;provider=&amp;state=&amp;limit=</code>)</li>
+<li><code>GET /api/requests/&lt;id&gt;</code> — the four-stage inspector view</li>
+<li><code>GET /api/audit</code> — durable audit passthrough</li>
+<li><code>POST /api/redact</code> — Redaction Pad (<code>{"text": "…"}</code>)</li>
+<li><code>POST /api/capture</code> — enable session capture (<code>{"mode": "session"}</code>)</li>
+</ul>
+</body>
+</html>

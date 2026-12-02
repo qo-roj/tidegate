@@ -83,7 +83,7 @@ func TestStatsJSON(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status %d", rec.Code)
 	}
-	var got statsJSON
+	var got Stats
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("json: %v (%s)", err, rec.Body.String())
 	}

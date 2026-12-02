@@ -41,8 +41,8 @@ const (
 // is the true total size of the stage, kept even when the view is
 // truncated so the UI can show the full count with a truncation marker.
 type StageData struct {
-	Body  string
-	Bytes int
+	Body  string `json:"body"`
+	Bytes int    `json:"bytes"`
 }
 
 // RequestRecord is one proxied request. Stages is nil unless payload
@@ -52,18 +52,18 @@ type StageData struct {
 // Returned records share their stage storage with the registry: a later
 // eviction clears the registry's view, not copies already handed out.
 type RequestRecord struct {
-	ID          int64
-	ReceivedAt  time.Time
-	CompletedAt time.Time
-	Agent       string
-	Provider    string
-	Model       string
-	State       string
-	Tiers       map[string]int
-	Redactions  redact.Summary
-	LatencyMs   int64
-	Stages      *[4]StageData
-	Truncated   [4]bool
+	ID          int64          `json:"id"`
+	ReceivedAt  time.Time      `json:"received_at"`
+	CompletedAt time.Time      `json:"completed_at"`
+	Agent       string         `json:"agent"`
+	Provider    string         `json:"provider"`
+	Model       string         `json:"model"`
+	State       string         `json:"state"`
+	Tiers       map[string]int `json:"tiers"`
+	Redactions  redact.Summary `json:"redactions"`
+	LatencyMs   int64          `json:"latency_ms"`
+	Stages      *[4]StageData  `json:"stages"`
+	Truncated   [4]bool        `json:"truncated"`
 }
 
 // PayloadBytes returns the number of stored stage body bytes for the
