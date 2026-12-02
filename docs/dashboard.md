@@ -36,7 +36,12 @@ impossible, not filtered.
   2 s.
 - **Requests** — the ring of proxied requests with agent / provider /
   state filters, newest first, 2 s live polling. Click a request for
-  the inspector.
+  the inspector. When the upstream *answered* with an error status
+  (a 4xx/5xx — an answered call is still a completed one, so the
+  state stays `ok` and `tidegate audit` records nothing), the row
+  and the inspector show it as a red `upstream 500`-style chip
+  beside the state, so upstream breakage is never hidden behind a
+  wall of green.
 - **Inspector** — the four stages of one request in pipeline order:
   Received → Forwarded → Model reply → Returned. `[TG:*]` tokens are
   highlighted in Forwarded; lines the gateway restored on the way back
