@@ -415,3 +415,46 @@ func TestRotateBoundKeepsConcurrentRecord(t *testing.T) {
 		t.Errorf("rotate must keep only the post-bound record, got %+v", recs)
 	}
 }
+
+// TestStoreSurvivesRegistryRestart: the persist store must keep
+// accepting records when a gateway restart resets the registry's ID
+// sequence to zero — v0.9.0 keyed rows on that sequence and silently
+// lost every colliding insert (review round 2, dr-zoidberg).
+func TestStoreSurvivesRegistryRestart(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "capture.db")
+
+	s1, err := OpenStore(dbPath, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := RequestRecord{ID: 1, ReceivedAt: time.Now().Add(-time.Minute), Agent: "before-restart", Provider: "p", State: StateOK}
+	s1.Record(before)
+	s1.flush()
+	if err := s1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restart: a fresh registry mints the SAME id again.
+	s2, err := OpenStore(dbPath, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s2.Close() })
+	after := RequestRecord{ID: 1, ReceivedAt: time.Now(), Agent: "after-restart", Provider: "p", State: StateOK}
+	s2.Record(after)
+	s2.flush()
+	if got := s2.DroppedCount(); got != 0 {
+		t.Fatalf("queue drops = %d", got)
+	}
+
+	recs, err := s2.Query("", time.Time{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("persisted records after restart = %d (%+v), want old + new", len(recs), recs)
+	}
+	if recs[0].Agent != "after-restart" || recs[1].Agent != "before-restart" {
+		t.Errorf("newest-first order broken: %+v", recs)
+	}
+}

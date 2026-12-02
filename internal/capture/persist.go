@@ -75,7 +75,8 @@ func OpenStore(dbPath string, ttl time.Duration) (*Store, error) {
 
 	schema := `
 	CREATE TABLE IF NOT EXISTS captured_requests (
-		id            INTEGER PRIMARY KEY,
+		id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		capture_id    INTEGER NOT NULL DEFAULT 0,
 		received_at   DATETIME NOT NULL,
 		completed_at  DATETIME,
 		agent         TEXT NOT NULL,
@@ -103,6 +104,28 @@ func OpenStore(dbPath string, ttl time.Duration) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("creating capture schema: %w", err)
+	}
+
+	// v0.9.0 keyed rows on the registry-minted id; a gateway restart
+	// reissues ids from zero and every colliding insert silently
+	// failed (review round 2, dr-zoidberg: records vanished from the
+	// persist store across restarts). Rows now own a rowid; the
+	// capture id is a plain column. Migrate an old store in place.
+	var hasCaptureID int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('captured_requests') WHERE name = 'capture_id'`).Scan(&hasCaptureID); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("inspecting capture schema: %w", err)
+	}
+	if hasCaptureID == 0 {
+		if _, err := db.Exec(`ALTER TABLE captured_requests ADD COLUMN capture_id INTEGER NOT NULL DEFAULT 0`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrating capture schema: %w", err)
+		}
+		// Old rows: the old primary key WAS the capture id.
+		if _, err := db.Exec(`UPDATE captured_requests SET capture_id = id`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("backfilling capture ids: %w", err)
+		}
 	}
 	_ = os.Chmod(dbPath, 0o600) // umask may have made it group/world readable
 
@@ -201,7 +224,7 @@ func (s *Store) writer() {
 	defer s.wg.Done()
 
 	stmt, err := s.db.Prepare(`INSERT INTO captured_requests
-		(id, received_at, completed_at, agent, provider, model, state,
+		(capture_id, received_at, completed_at, agent, provider, model, state,
 		 tiers, redactions, latency_ms,
 		 stage1_body, stage1_bytes, stage2_body, stage2_bytes,
 		 stage3_body, stage3_bytes, stage4_body, stage4_bytes,
@@ -358,7 +381,7 @@ func (s *Store) Query(agent string, since time.Time, limit int) ([]RequestRecord
 		limit = 10000
 	}
 
-	q := `SELECT id, received_at, completed_at, agent, provider, model, state,
+	q := `SELECT capture_id AS id, received_at, completed_at, agent, provider, model, state,
 		tiers, redactions, latency_ms,
 		stage1_body, stage1_bytes, stage2_body, stage2_bytes,
 		stage3_body, stage3_bytes, stage4_body, stage4_bytes,
@@ -511,7 +534,7 @@ func (s *Store) queryAll(agent string, since time.Time) ([]RequestRecord, error)
 	if s == nil {
 		return nil, nil
 	}
-	q := `SELECT id, received_at, completed_at, agent, provider, model, state,
+	q := `SELECT capture_id AS id, received_at, completed_at, agent, provider, model, state,
 		tiers, redactions, latency_ms,
 		stage1_body, stage1_bytes, stage2_body, stage2_bytes,
 		stage3_body, stage3_bytes, stage4_body, stage4_bytes,
