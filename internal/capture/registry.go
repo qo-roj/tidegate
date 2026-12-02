@@ -117,11 +117,14 @@ func (r *Registry) SetMode(m Mode) {
 }
 
 // Stats reports ring occupancy, for the Overview screen and for tests.
+// Tags are lowercase: the frontend reads capture_stats.records/.staged
+// — without tags Go emits capitalized keys and the UI shows undefined
+// (review round 2, dr-zoidberg).
 type Stats struct {
-	Records      int
-	Staged       int
-	PayloadBytes int
-	Mode         Mode
+	Records      int  `json:"records"`
+	Staged       int  `json:"staged"`
+	PayloadBytes int  `json:"payload_bytes"`
+	Mode         Mode `json:"mode"`
 }
 
 // Stats returns the registry's current occupancy and accounting.

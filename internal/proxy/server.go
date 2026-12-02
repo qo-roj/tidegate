@@ -601,7 +601,16 @@ func (s *Server) completeRequest(creq *capture.RequestRecord, state string) {
 		creq.ID = id
 	}
 	if s.CaptureStore != nil {
-		s.CaptureStore.Record(*creq)
+		out := *creq
+		if s.Registry != nil && s.Registry.Mode() != capture.ModeSession {
+			// Capture was turned off before this request completed:
+			// the ring drops the payload, and so must the persist
+			// store — metadata keeps flowing (review round 2,
+			// dr-zoidberg).
+			out.Stages = nil
+			out.Truncated = [4]bool{}
+		}
+		s.CaptureStore.Record(out)
 	}
 }
 

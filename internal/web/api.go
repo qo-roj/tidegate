@@ -115,7 +115,14 @@ func (d *Deps) handleRequests(w http.ResponseWriter, r *http.Request) {
 	recs := d.Registry.List(since, q.Get("agent"), q.Get("provider"), q.Get("state"), limit)
 	out := make([]recOut, 0, len(recs))
 	for _, rec := range recs {
-		out = append(out, recOut{RequestRecord: rec, Captured: rec.Stages != nil})
+		captured := rec.Stages != nil
+		// The list view is metadata only: 100 staged requests at 64 KiB
+		// a stage would be a 25 MiB response on a 2 s poll. The
+		// inspector fetches /api/requests/{id} for the bodies (review
+		// round 2, dr-zoidberg).
+		rec.Stages = nil
+		rec.Truncated = [4]bool{}
+		out = append(out, recOut{RequestRecord: rec, Captured: captured})
 	}
 	writeJSON(w, http.StatusOK, out)
 }

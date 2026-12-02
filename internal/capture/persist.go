@@ -375,6 +375,11 @@ func (s *Store) Query(agent string, since time.Time, limit int) ([]RequestRecord
 		where = append(where, "received_at >= ?")
 		args = append(args, since)
 	}
+	// TTL is a read-time contract too, not just a purge schedule: an
+	// expired capture must not be served between purges (review round
+	// 2, dr-zoidberg).
+	where = append(where, "received_at >= ?")
+	args = append(args, time.Now().Add(-s.ttl))
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -523,6 +528,10 @@ func (s *Store) queryAll(agent string, since time.Time) ([]RequestRecord, error)
 		where = append(where, "received_at >= ?")
 		args = append(args, since)
 	}
+	// Same TTL read bound as Query: exports never contain rows the
+	// dashboard would refuse to show.
+	where = append(where, "received_at >= ?")
+	args = append(args, time.Now().Add(-s.ttl))
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}

@@ -62,7 +62,7 @@ type RequestRecord struct {
 	Tiers       map[string]int `json:"tiers"`
 	Redactions  redact.Summary `json:"redactions"`
 	LatencyMs   int64          `json:"latency_ms"`
-	Stages      *[4]StageData  `json:"stages"`
+	Stages      *[4]StageData  `json:"stages,omitempty"`
 	Truncated   [4]bool        `json:"truncated"`
 }
 

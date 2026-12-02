@@ -179,13 +179,15 @@ func TestRequestsListInspectorAndXSS(t *testing.T) {
 	if !strings.Contains(raw, `"captured":true`) {
 		t.Errorf("list missing captured flag: %s", raw)
 	}
+	// Review round 2 (dr-zoidberg): the list view is metadata only —
+	// stage bodies belong to the by-id inspector endpoint.
+	if strings.Contains(raw, `"stages"`) {
+		t.Errorf("list serializes stage bodies: %s", raw)
+	}
 	// XSS probe: encoding/json escapes the payload — the raw angle
 	// bracket must never appear in the response bytes.
 	if strings.Contains(raw, "<script>") {
 		t.Errorf("raw script tag leaked into JSON: %s", raw)
-	}
-	if !strings.Contains(raw, `\u003cscript`) {
-		t.Errorf("expected JSON-escaped payload, got: %s", raw)
 	}
 
 	// Inspector by ID.

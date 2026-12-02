@@ -394,7 +394,7 @@ func TestRotateBoundKeepsConcurrentRecord(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 
 	old := RequestRecord{Agent: "old", Provider: "openai", State: "ok",
-		ReceivedAt: time.Now().Add(-time.Hour), ID: 1}
+		ReceivedAt: time.Now().Add(-30 * time.Minute), ID: 1}
 	future := RequestRecord{Agent: "future", Provider: "openai", State: "ok",
 		ReceivedAt: time.Now().Add(time.Hour), ID: 2}
 	s.Record(old)
