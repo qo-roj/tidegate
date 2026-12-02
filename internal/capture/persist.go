@@ -119,6 +119,13 @@ func OpenStore(dbPath string, ttl time.Duration) (*Store, error) {
 		return nil, fmt.Errorf("purging expired captures: %w", err)
 	}
 
+	// ...and keep bounding it while the store stays open: a gateway
+	// running for weeks under persist mode must not hold captures past
+	// the TTL just because it never restarted (review round 2,
+	// dr-zoidberg: TTL-expired rows were still being served).
+	s.wg.Add(1)
+	go s.purgeLoop()
+
 	s.wg.Add(1)
 	go s.writer()
 
@@ -166,6 +173,27 @@ func (s *Store) DroppedCount() int64 {
 		return 0
 	}
 	return atomic.LoadInt64(&s.dropped)
+}
+
+// purgeLoop deletes TTL-expired rows every hour until the store closes.
+func (s *Store) purgeLoop() {
+	defer s.wg.Done()
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			s.purgeOnce()
+		case <-s.done:
+			return
+		}
+	}
+}
+
+// purgeOnce deletes rows past the TTL; also the testable entry point
+// for retention behavior (review round 2, dr-zoidberg).
+func (s *Store) purgeOnce() {
+	_, _ = s.db.Exec("DELETE FROM captured_requests WHERE received_at < ?", time.Now().Add(-s.ttl))
 }
 
 // writer is the background goroutine that flushes records to SQLite.
@@ -429,10 +457,13 @@ func (s *Store) Export(path string, since time.Time) (int, error) {
 	}
 
 	// 0600 like the database itself: exports carry captured payloads.
+	// The explicit Chmod also tightens a PRE-EXISTING file — OpenFile
+	// only applies the mode at create (review round 2, dr-zoidberg).
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return 0, fmt.Errorf("creating export file: %w", err)
 	}
+	_ = os.Chmod(path, 0o600)
 	defer f.Close()
 
 	enc := json.NewEncoder(f)
@@ -451,16 +482,20 @@ func (s *Store) Rotate(exportPath string, since time.Time) (int, error) {
 	if s == nil {
 		return 0, fmt.Errorf("capture store is not open")
 	}
-	// Settle the async writer first: otherwise records still queued can
-	// land between Export and DELETE — rotated out without being
-	// exported (review round, deepseek).
+	// Settle the async writer first: records still queued must not land
+	// between Export and DELETE (review round, deepseek).
 	s.flush()
+	// Bound the delete by a snapshot taken BEFORE the export: a record
+	// committed while the export runs is inside a `<= now` delete but
+	// outside the export — it would vanish unexported (review round 2,
+	// dr-zoidberg). `< bound` keeps exactly the exported set.
+	bound := time.Now()
 	count, err := s.Export(exportPath, since)
 	if err != nil {
 		return 0, err
 	}
 
-	if _, err := s.db.Exec("DELETE FROM captured_requests WHERE received_at >= ? AND received_at <= ?", since, time.Now()); err != nil {
+	if _, err := s.db.Exec("DELETE FROM captured_requests WHERE received_at >= ? AND received_at < ?", since, bound); err != nil {
 		return count, fmt.Errorf("deleting rotated captures: %w", err)
 	}
 	return count, nil

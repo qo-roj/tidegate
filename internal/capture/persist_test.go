@@ -313,3 +313,105 @@ func TestNilStoreIsSafe(t *testing.T) {
 		t.Error("nil Rotate should error")
 	}
 }
+
+// TestStorePurgeWhileOpen: TTL-expired rows are purged from a store
+// that never restarts — the purge loop's once-step (review round 2,
+// dr-zoidberg: retention previously held only across restarts).
+func TestStorePurgeWhileOpen(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir+"/capture.db", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	stale := RequestRecord{
+		Agent: "stale", Provider: "openai", State: "ok",
+		ReceivedAt: time.Now().Add(-2 * time.Minute),
+	}
+	stale.ID = 1
+	fresh := RequestRecord{
+		Agent: "fresh", Provider: "openai", State: "ok",
+		ReceivedAt: time.Now(),
+	}
+	fresh.ID = 2
+	s.Record(stale)
+	s.Record(fresh)
+	s.flush()
+
+	s.purgeOnce()
+
+	recs, err := s.Query("", time.Time{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].Agent != "fresh" {
+		t.Errorf("after purge want only fresh, got %+v", recs)
+	}
+}
+
+// TestExportTightensExistingFile: re-exporting over a stale 0644 file
+// must tighten it to 0600 (review round 2, dr-zoidberg).
+func TestExportTightensExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir+"/capture.db", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	rec := RequestRecord{Agent: "a", Provider: "openai", State: "ok", ReceivedAt: time.Now(), ID: 1}
+	s.Record(rec)
+	s.flush()
+
+	path := dir + "/out.json"
+	f, _ := os.Create(path)
+	f.Close()
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Export(path, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("export mode = %o, want 600", fi.Mode().Perm())
+	}
+}
+
+// TestRotateBoundKeepsConcurrentRecord: the delete is bounded by the
+// pre-export snapshot, so a record with received_at past the bound —
+// like one committed while the export runs — survives the rotate
+// (review round 2, dr-zoidberg).
+func TestRotateBoundKeepsConcurrentRecord(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir+"/capture.db", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	old := RequestRecord{Agent: "old", Provider: "openai", State: "ok",
+		ReceivedAt: time.Now().Add(-time.Hour), ID: 1}
+	future := RequestRecord{Agent: "future", Provider: "openai", State: "ok",
+		ReceivedAt: time.Now().Add(time.Hour), ID: 2}
+	s.Record(old)
+	s.Record(future)
+	s.flush()
+
+	if n, err := s.Rotate(dir+"/rotated.json", time.Time{}); err != nil {
+		t.Fatal(err)
+	} else if n != 2 {
+		t.Fatalf("exported %d, want 2 (the export reads everything)", n)
+	}
+
+	recs, err := s.Query("", time.Time{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].Agent != "future" {
+		t.Errorf("rotate must keep only the post-bound record, got %+v", recs)
+	}
+}
