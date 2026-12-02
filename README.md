@@ -90,6 +90,7 @@ Agent ──▶ Tidegate (localhost:8842) ──▶ ┌── Cloud API (scrubbe
 - **TLS listener** — optional `--cert`/`--key` for HTTPS on untrusted networks
 - **Docker support** — official `docker compose` setup with Ollama sidecar
 - **CI/CD** — GitHub Actions with automated testing and cross-platform release binaries
+- **Local dashboard** — a web UI embedded in the gateway binary: see what was redacted, blocked, or never answered, inspect a request's four stages (masked by default so screenshots stay clean), and a redaction pad — `tidegate dashboard --open`, loopback-only, no build step, zero external assets — see [Dashboard](docs/dashboard.md)
 - **Single binary** — Go, no runtime dependencies, cross-platform: Linux, macOS, and Windows (CLI; Linux builds are fully static (`CGO_ENABLED=0`, pure-Go SQLite): one binary runs on any distro — Debian 11, RHEL 8, Alpine — with no glibc version requirements. Windows users grab the `.exe` from the releases page; the installer stays Unix-only this release).
 
 ## Documentation
@@ -100,6 +101,7 @@ Agent ──▶ Tidegate (localhost:8842) ──▶ ┌── Cloud API (scrubbe
 - [Wrap & Unwrap](docs/wrap.md)
 - [Metrics](docs/metrics.md)
 - [Audit Log](docs/audit.md)
+- [Dashboard](docs/dashboard.md)
 - [Threat Model](docs/threat-model.md)
 - [Rules Guide](docs/rules-guide.md)
 - [Agent Setup](docs/agent-setup.md)

@@ -59,3 +59,6 @@ endpoints:
   data (agent names, pattern hit counts), not content — but keep it on a
   trusted network anyway.
 - Label values are escaped per the Prometheus text format.
+- `/stats` (and `/metrics`) stay the scraping path for dashboards and
+  alerting. The web UI shipped in v0.9.0 reads its numbers from its own
+  loopback-only `/api/overview` — see [Dashboard](dashboard.md).
