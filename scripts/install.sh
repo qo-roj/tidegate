@@ -104,7 +104,14 @@ ARCH="$(uname -m)"
 case "$OS" in
     linux)  PLATFORM="linux" ;;
     darwin) PLATFORM="darwin" ;;
-    *) echo "Unsupported OS: $OS"; exit 1 ;;
+    *) echo "Unsupported OS: $OS"
+       echo ""
+       echo "  This installer is Unix-only (WSL works: it reports linux)."
+       echo "  On native Windows, download the release binary directly and"
+       echo "  run it from cmd/PowerShell — no install step needed:"
+       echo "    tidegate-windows-amd64.exe   (x86_64)  or  tidegate-windows-arm64.exe"
+       echo "    https://github.com/qo-roj/tidegate/releases"
+       exit 1 ;;
 esac
 
 case "$ARCH" in

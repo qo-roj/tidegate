@@ -45,12 +45,25 @@ jobs:
         include:
           - os: linux
             arch: amd64
+            ext: ""
           - os: linux
             arch: arm64
+            ext: ""
           - os: darwin
             arch: amd64
+            ext: ""
           - os: darwin
             arch: arm64
+            ext: ""
+          # D3: Windows ships with the dashboard release (v0.9.0+).
+          # Assets carry the .exe extension so they run from cmd/PowerShell
+          # without renaming.
+          - os: windows
+            arch: amd64
+            ext: ".exe"
+          - os: windows
+            arch: arm64
+            ext: ".exe"
     steps:
       - uses: actions/checkout@v4
 
@@ -72,13 +85,13 @@ jobs:
         run: |
           mkdir -p dist
           go build -ldflags "-X main.Version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)" \
-            -o dist/tidegate-${{ matrix.os }}-${{ matrix.arch }} ./cmd/tidegate
+            -o "dist/tidegate-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}" ./cmd/tidegate
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: tidegate-${{ matrix.os }}-${{ matrix.arch }}
-          path: dist/tidegate-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/tidegate-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}
 
   release:
     name: Upload release binaries
@@ -111,10 +124,16 @@ jobs:
           CGO_ENABLED: 0
         run: |
           mkdir -p dist
-          for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-            GOOS=${platform%/*} GOARCH=${platform#*/} \
+          # Six assets since v0.9.0 (D3): windows binaries ship with the
+          # .exe extension.
+          for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os="${platform%/*}"
+            arch="${platform#*/}"
+            ext=""
+            if [ "$os" = "windows" ]; then ext=".exe"; fi
+            GOOS="$os" GOARCH="$arch" \
             go build -ldflags "-X main.Version=${GITHUB_REF_NAME}" \
-              -o dist/tidegate-${platform%/*}-${platform#*/} ./cmd/tidegate
+              -o "dist/tidegate-${os}-${arch}${ext}" ./cmd/tidegate
           done
 
       - name: Upload release assets
