@@ -258,6 +258,44 @@ func TestListFiltersOrderAndSince(t *testing.T) {
 	}
 }
 
+// TestListCursorPollNeverSkips: with a cursor, more-than-limit arrivals
+// must page forward from the cursor, not jump the window to the tail —
+// the tail window strands the skipped middle forever (review round 2,
+// dr-zoidberg).
+func TestListCursorPollNeverSkips(t *testing.T) {
+	r := New(Options{MaxRequests: 500})
+	for i := 0; i < 250; i++ {
+		r.Record(metaRec("a", "p", StateOK))
+	}
+
+	// Initial view (no cursor): the newest 100.
+	recs := r.List(0, "", "", "", 100)
+	if len(recs) != 100 || recs[0].ID != 151 || recs[99].ID != 250 {
+		t.Fatalf("initial window = %d recs [%d..%d], want newest tail 151..250",
+			len(recs), recs[0].ID, recs[len(recs)-1].ID)
+	}
+
+	// 150 new records land between polls (IDs 251–400).
+	for i := 0; i < 150; i++ {
+		r.Record(metaRec("a", "p", StateOK))
+	}
+
+	// Poll from the cursor at 250: the first batch must be 251–350,
+	// not the tail 301–400 — otherwise 251–300 are never fetched.
+	recs = r.List(250, "", "", "", 100)
+	if len(recs) != 100 || recs[0].ID != 251 || recs[99].ID != 350 {
+		t.Fatalf("cursor batch = %d recs [%d..%d], want contiguous head 251..350",
+			len(recs), recs[0].ID, recs[len(recs)-1].ID)
+	}
+
+	// The next poll picks up exactly where that batch ended.
+	recs = r.List(350, "", "", "", 100)
+	if len(recs) != 50 || recs[0].ID != 351 || recs[49].ID != 400 {
+		t.Fatalf("second cursor batch = %d recs [%d..%d], want 351..400",
+			len(recs), recs[0].ID, recs[len(recs)-1].ID)
+	}
+}
+
 func TestConcurrentRecordListGet(t *testing.T) {
 	r := New(Options{MaxRequests: 500, PayloadRequests: 100, MaxStageBytes: 256, BudgetBytes: 1 << 16})
 	r.SetMode(ModeSession)

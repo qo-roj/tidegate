@@ -48,14 +48,26 @@ func TestDashboardURLFromConfig(t *testing.T) {
 		t.Errorf("port override: got %d, want 17777", cfg.Gateway.Port)
 	}
 
-	// TLS listener: the URL must speak https, not http.
+	// TLS listener: the URL must speak https — but only when BOTH cert
+	// and key are set, the listener's own predicate. Cert alone runs a
+	// plain HTTP listener, and an https URL against it is a guaranteed
+	// protocol error in the browser (review round 2, dr-zoidberg: the
+	// old test enshrined the cert-only mismatch).
 	cfg, err = config.Load(0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.Gateway.CertFile = "/tmp/some-cert.pem"
+	if got, want := dashboardURL(cfg), "http://127.0.0.1:18999/ui"; got != want {
+		t.Errorf("URL with cert only: got %s, want %s (listener is HTTP)", got, want)
+	}
+	cfg.Gateway.KeyFile = "/tmp/some-key.pem"
 	if got, want := dashboardURL(cfg), "https://127.0.0.1:18999/ui"; got != want {
-		t.Errorf("URL with TLS: got %s, want %s", got, want)
+		t.Errorf("URL with cert+key: got %s, want %s", got, want)
+	}
+	cfg.Gateway.CertFile = ""
+	if got, want := dashboardURL(cfg), "http://127.0.0.1:18999/ui"; got != want {
+		t.Errorf("URL with key only: got %s, want %s (listener is HTTP)", got, want)
 	}
 }
 

@@ -458,3 +458,22 @@ func TestStoreSurvivesRegistryRestart(t *testing.T) {
 		t.Errorf("newest-first order broken: %+v", recs)
 	}
 }
+
+// TestStoreUpstreamStatusRoundtrip: the answered-upstream status
+// survives a store write and read (option 3, 2026-12-02).
+func TestStoreUpstreamStatusRoundtrip(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "capture.db"), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	s.Record(RequestRecord{ID: 1, ReceivedAt: time.Now(), Agent: "a", Provider: "p", State: StateOK, UpstreamStatus: 503})
+	s.flush()
+	recs, err := s.Query("", time.Time{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].UpstreamStatus != 503 {
+		t.Fatalf("status roundtrip: %+v", recs)
+	}
+}

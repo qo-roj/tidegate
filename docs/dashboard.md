@@ -73,9 +73,13 @@ capture mode:
   session ring plus a `capture.db` in the data dir, TTL-purged
   (default 24 h), opt-in because it writes content to disk.
 
-`capture.db` rotation is its own knob (`--rotate-capture`) —
-`tidegate audit --rotate` never touches it. Config keys and defaults
-live in the `[dashboard]` section: `capture`, `max_requests` (1000),
+`capture.db` rotation is its own knob: `tidegate audit --rotate-capture
+<file.json>` (with `--since`, default 24 h) exports that window's
+captured requests to JSON and deletes them from `capture.db` —
+`tidegate audit --rotate` never touches it. Rows already past
+`persist_ttl_hours` are gone by the TTL before any rotation. Config
+keys and defaults live in the `[dashboard]` section: `capture`,
+`max_requests` (1000),
 `payload_requests` (300), `max_stage_bytes` (64 KiB), and
 `persist_ttl_hours` (24).
 

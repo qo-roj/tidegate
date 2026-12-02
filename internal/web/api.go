@@ -57,11 +57,16 @@ type overview struct {
 
 func (d *Deps) handleOverview(w http.ResponseWriter, r *http.Request) {
 	// Live mode: the runtime toggle wins over the configured string —
-	// the banner must reflect POST /api/capture immediately. Persist is
-	// reported as configured (the registry runs session-style under it).
+	// the banner must reflect POST /api/capture immediately. "persist"
+	// is the composed report (session ring + capture.db) and shows only
+	// while the registry actually captures; once the operator toggles
+	// capture off, off is what the banner says even with the store
+	// still taking metadata (review round 2, dr-zoidberg).
 	liveMode := d.CaptureMode
-	if d.Registry != nil && d.CaptureMode != "persist" {
-		liveMode = string(d.Registry.Mode())
+	if d.Registry != nil {
+		if m := d.Registry.Mode(); m != capture.ModeSession || d.CaptureMode != "persist" {
+			liveMode = string(m)
+		}
 	}
 
 	resp := overview{

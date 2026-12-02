@@ -256,12 +256,14 @@ func (r *Registry) Get(id int64) (RequestRecord, bool) {
 }
 
 // List returns records with ID greater than since, in ascending ID
-// order, filtered by agent, provider and state when non-empty. limit
-// applies to the NEWEST matching records (the tail), so a polling UI
-// walking forward from its last ID never misses recent entries, and a
-// "recent activity" query (since 0, small limit) gets the latest window.
-// limit <= 0 means 100; it is capped at 10000. A nil registry returns
-// nil.
+// order, filtered by agent, provider and state when non-empty. The
+// window depends on the cursor: with one (since > 0) limit applies to
+// the OLDEST matching records, so a polling UI walking forward from its
+// last ID advances contiguously and never strands records between the
+// cursor and the tail when more than limit arrive between polls;
+// without one (since 0, the "recent activity" shape) limit keeps the
+// newest tail. limit <= 0 means 100; it is capped at 10000. A nil
+// registry returns nil.
 func (r *Registry) List(since int64, agent, provider, state string, limit int) []RequestRecord {
 	if r == nil {
 		return nil
@@ -295,7 +297,16 @@ func (r *Registry) List(since int64, agent, provider, state string, limit int) [
 		out = append(out, rec)
 	}
 	if len(out) > limit {
-		out = out[len(out)-limit:]
+		if since > 0 {
+			// Cursor poll: take the oldest window so the next
+			// poll's cursor advances one contiguous batch at a
+			// time — the newest tail would strand everything
+			// between the old cursor and the tail (review round 2,
+			// dr-zoidberg).
+			out = out[:limit]
+		} else {
+			out = out[len(out)-limit:]
+		}
 	}
 	return out
 }

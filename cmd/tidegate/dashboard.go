@@ -67,8 +67,11 @@ func cmdDashboard(args []string) {
 // http:// URL against the HTTPS listener is a guaranteed protocol
 // downgrade in the browser).
 func dashboardURL(cfg *config.AppConfig) string {
+	// Same predicate as the listener: TLS only when BOTH halves are
+	// configured — cert alone yields an https URL against a plain HTTP
+	// listener (review round 2, dr-zoidberg).
 	scheme := "http"
-	if cfg.Gateway.CertFile != "" {
+	if cfg.Gateway.CertFile != "" && cfg.Gateway.KeyFile != "" {
 		scheme = "https"
 	}
 	return fmt.Sprintf("%s://127.0.0.1:%d/ui", scheme, cfg.Gateway.Port)

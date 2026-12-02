@@ -305,8 +305,11 @@ func cmdStart(args []string) {
 	if dashPort == 0 {
 		dashPort = 8842
 	}
+	// Listener predicate: TLS needs BOTH halves — cert alone runs a
+	// plain HTTP listener and an https banner URL misleads (review
+	// round 2, dr-zoidberg).
 	dashScheme := "http"
-	if cfg.Gateway.CertFile != "" {
+	if cfg.Gateway.CertFile != "" && cfg.Gateway.KeyFile != "" {
 		dashScheme = "https"
 	}
 	fmt.Printf("   Dashboard: %s://127.0.0.1:%d/ui (capture: %s)\n", dashScheme, dashPort, dashMode)
@@ -377,8 +380,38 @@ func cmdAudit(args []string) {
 	limit := fs.Int("limit", 100, "Maximum entries to show")
 	export := fs.String("export", "", "Export audit log to JSON file")
 	rotate := fs.String("rotate", "", "Export to JSON file and delete old entries from DB")
+	rotateCapture := fs.String("rotate-capture", "", "Export captured requests to JSON and delete that window from capture.db")
 	agentFilter := fs.String("agent", "", "Filter by agent name")
 	fs.Parse(args)
+
+	// Capture rotation is its own store and its own knob: --rotate
+	// never touches capture.db (docs/dashboard.md). Handled before the
+	// audit log is opened so a capture-only call has no audit.db side
+	// effect. The TTL follows [dashboard] persist_ttl_hours when a
+	// config is readable, else the documented 24 h default.
+	if *rotateCapture != "" {
+		home, _ := os.UserHomeDir()
+		capPath := home + "/.local/share/tidegate/capture.db"
+		ttl := 24 * time.Hour
+		if cfg, err := config.Load(0, ""); err == nil && cfg.Dashboard.PersistTTLHours > 0 {
+			ttl = time.Duration(cfg.Dashboard.PersistTTLHours) * time.Hour
+		}
+		store, err := capture.OpenStore(capPath, ttl)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error opening capture store: %v\n", err)
+			os.Exit(1)
+		}
+		count, rerr := store.Rotate(*rotateCapture, parseSince(*since))
+		if cerr := store.Close(); rerr == nil {
+			rerr = cerr
+		}
+		if rerr != nil {
+			fmt.Fprintf(os.Stderr, "Error rotating captures: %v\n", rerr)
+			os.Exit(1)
+		}
+		fmt.Printf("Rotated %d captured requests to %s (deleted from capture.db)\n", count, *rotateCapture)
+		return
+	}
 
 	home, _ := os.UserHomeDir()
 	dbPath := home + "/.local/share/tidegate/audit.db"

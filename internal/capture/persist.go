@@ -77,6 +77,7 @@ func OpenStore(dbPath string, ttl time.Duration) (*Store, error) {
 	CREATE TABLE IF NOT EXISTS captured_requests (
 		id            INTEGER PRIMARY KEY AUTOINCREMENT,
 		capture_id    INTEGER NOT NULL DEFAULT 0,
+		upstream_status INTEGER NOT NULL DEFAULT 0,
 		received_at   DATETIME NOT NULL,
 		completed_at  DATETIME,
 		agent         TEXT NOT NULL,
@@ -125,6 +126,20 @@ func OpenStore(dbPath string, ttl time.Duration) (*Store, error) {
 		if _, err := db.Exec(`UPDATE captured_requests SET capture_id = id`); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("backfilling capture ids: %w", err)
+		}
+	}
+
+	// Same in-place migration for the upstream status column (old
+	// rows carry 0 = nothing to report, which marshals away).
+	var hasUpstreamStatus int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('captured_requests') WHERE name = 'upstream_status'`).Scan(&hasUpstreamStatus); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("inspecting capture schema: %w", err)
+	}
+	if hasUpstreamStatus == 0 {
+		if _, err := db.Exec(`ALTER TABLE captured_requests ADD COLUMN upstream_status INTEGER NOT NULL DEFAULT 0`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrating capture schema: %w", err)
 		}
 	}
 	_ = os.Chmod(dbPath, 0o600) // umask may have made it group/world readable
@@ -225,11 +240,11 @@ func (s *Store) writer() {
 
 	stmt, err := s.db.Prepare(`INSERT INTO captured_requests
 		(capture_id, received_at, completed_at, agent, provider, model, state,
-		 tiers, redactions, latency_ms,
+		 tiers, redactions, latency_ms, upstream_status,
 		 stage1_body, stage1_bytes, stage2_body, stage2_bytes,
 		 stage3_body, stage3_bytes, stage4_body, stage4_bytes,
 		 trunc1, trunc2, trunc3, trunc4)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		// Can't prepare — the store is broken; drop silently like audit.
 		return
@@ -272,7 +287,16 @@ func (s *Store) flush() {
 	ack := make(chan struct{})
 	select {
 	case s.queue <- storeItem{ack: ack}:
-		<-ack
+		// The ack wait is bounded as well: a writer wedged mid-exec
+		// never closes the ack, and the old unbounded wait hung
+		// Rotate forever despite the enqueue bound (review round 2,
+		// dr-zoidberg). Records still queued at the timeout are safe
+		// — Rotate's delete is bounded by the pre-export snapshot,
+		// so they land after it and survive for the next rotation.
+		select {
+		case <-ack:
+		case <-time.After(5 * time.Second):
+		}
 	case <-time.After(5 * time.Second):
 		// writer wedged — the drop counter tells the story
 	}
@@ -284,6 +308,7 @@ func insertArgs(rec RequestRecord) []any {
 		rec.ID, rec.ReceivedAt, nullTime(rec.CompletedAt), rec.Agent, rec.Provider,
 		rec.Model, rec.State,
 		marshalCounts(rec.Tiers), marshalCounts(rec.Redactions), rec.LatencyMs,
+		rec.UpstreamStatus,
 	}
 	return append(args, stageArgs(rec)...)
 }
@@ -382,7 +407,7 @@ func (s *Store) Query(agent string, since time.Time, limit int) ([]RequestRecord
 	}
 
 	q := `SELECT capture_id AS id, received_at, completed_at, agent, provider, model, state,
-		tiers, redactions, latency_ms,
+		tiers, redactions, latency_ms, upstream_status,
 		stage1_body, stage1_bytes, stage2_body, stage2_bytes,
 		stage3_body, stage3_bytes, stage4_body, stage4_bytes,
 		trunc1, trunc2, trunc3, trunc4
@@ -425,7 +450,7 @@ func (s *Store) Query(agent string, since time.Time, limit int) ([]RequestRecord
 
 		err := rows.Scan(
 			&rec.ID, &rec.ReceivedAt, &completed, &rec.Agent, &rec.Provider, &model,
-			&rec.State, &tiers, &redactions, &rec.LatencyMs,
+			&rec.State, &tiers, &redactions, &rec.LatencyMs, &rec.UpstreamStatus,
 			&stageBody[0], &stageBytes[0], &stageBody[1], &stageBytes[1],
 			&stageBody[2], &stageBytes[2], &stageBody[3], &stageBytes[3],
 			&trunc[0], &trunc[1], &trunc[2], &trunc[3],
@@ -535,7 +560,7 @@ func (s *Store) queryAll(agent string, since time.Time) ([]RequestRecord, error)
 		return nil, nil
 	}
 	q := `SELECT capture_id AS id, received_at, completed_at, agent, provider, model, state,
-		tiers, redactions, latency_ms,
+		tiers, redactions, latency_ms, upstream_status,
 		stage1_body, stage1_bytes, stage2_body, stage2_bytes,
 		stage3_body, stage3_bytes, stage4_body, stage4_bytes,
 		trunc1, trunc2, trunc3, trunc4
@@ -576,7 +601,7 @@ func (s *Store) queryAll(agent string, since time.Time) ([]RequestRecord, error)
 
 		err := rows.Scan(
 			&rec.ID, &rec.ReceivedAt, &completed, &rec.Agent, &rec.Provider, &model,
-			&rec.State, &tiers, &redactions, &rec.LatencyMs,
+			&rec.State, &tiers, &redactions, &rec.LatencyMs, &rec.UpstreamStatus,
 			&stageBody[0], &stageBytes[0], &stageBody[1], &stageBytes[1],
 			&stageBody[2], &stageBytes[2], &stageBody[3], &stageBytes[3],
 			&trunc[0], &trunc[1], &trunc[2], &trunc[3],

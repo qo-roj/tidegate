@@ -369,8 +369,61 @@ func TestAuditPassthrough(t *testing.T) {
 	}
 }
 
+// TestOverviewReportsRuntimeOffUnderPersist: with persist configured,
+// the banner must still say off once the operator toggles capture off —
+// "persist" is the composed report only while the registry captures
+// (review round 2, dr-zoidberg).
+func TestOverviewReportsRuntimeOffUnderPersist(t *testing.T) {
+	deps, reg := makeTestDeps(t)
+	deps.CaptureMode = "persist"
+	mux := makeMux(deps)
+
+	mode := func() string {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, localReq("GET", "/api/overview", nil))
+		var got map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("json: %v (%s)", err, rec.Body.String())
+		}
+		m, _ := got["capture_mode"].(string)
+		return m
+	}
+
+	if m := mode(); m != "persist" {
+		t.Fatalf("while capturing: capture_mode = %q, want persist", m)
+	}
+	reg.SetMode(capture.ModeOff)
+	if m := mode(); m != "off" {
+		t.Errorf("after runtime off: capture_mode = %q, want off", m)
+	}
+}
+
 // jsonString encodes s as a JSON string literal.
 func jsonString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+// TestRequestsListCarriesUpstreamStatus: an answered-5xx record keeps
+// its ok state but the list JSON carries upstream_status for the UI's
+// `ok · upstream 500` chip (option 3, 2026-12-02).
+func TestRequestsListCarriesUpstreamStatus(t *testing.T) {
+	deps, reg := makeTestDeps(t)
+	mux := makeMux(deps)
+	reg.Record(capture.RequestRecord{
+		Agent: "a", Provider: "p", State: capture.StateOK,
+		ReceivedAt: time.Now(), UpstreamStatus: 500,
+	})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, localReq("GET", "/api/requests", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	raw := rec.Body.String()
+	if !strings.Contains(raw, `"upstream_status":500`) {
+		t.Errorf("list missing upstream_status: %s", raw)
+	}
+	if strings.Contains(raw, `"upstream_status":0`) {
+		t.Errorf("zero status should marshal away (omitempty): %s", raw)
+	}
 }

@@ -101,6 +101,15 @@ function stateChip(state) {
   const cls = { ok: "ok", blocked: "bad", "upstream-error": "bad", "fail-closed": "warn", rejected: "warn" }[state] || "";
   return chip(state, cls);
 }
+// State plus the upstream answer status when it was an error status —
+// `ok` stays `ok` (an answered 5xx is a completed call, Earl's option
+// 3), but the wall of green now says `ok · upstream 500`.
+function upstreamChips(r) {
+  if (r.upstream_status >= 400) {
+    return [stateChip(r.state), chip("upstream " + r.upstream_status, "bad")];
+  }
+  return stateChip(r.state);
+}
 function showError(err) {
   view.textContent = "";
   view.append(el("div", { class: "error-banner", text: "Gateway unreachable or errored: " + err.message }));
@@ -177,8 +186,21 @@ async function screenOverview() {
     const st = d.stats || {};
     view.textContent = "";
 
-    // Status banner: is it running, is it capturing?
+    // Status banner: is it running, is it capturing? The runtime toggle
+    // is one click in BOTH directions — a stop affordance is the
+    // privacy control as much as the enable (review round 2,
+    // dr-zoidberg).
     const capture = d.capture_mode === "session" || d.capture_mode === "persist";
+    const setCapture = async function (mode) {
+      try {
+        await api("/api/capture", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: mode }),
+        });
+        await render();
+      } catch (err) { showError(err); }
+    };
     const banner = el("div", { class: "banner" + (capture ? "" : " warn") },
       el("span", { class: "state-line", text: d.health === "ok" ? "Gateway running" : "Gateway: " + d.health }),
       chip("port " + (d.port || "—")),
@@ -187,20 +209,14 @@ async function screenOverview() {
       chip("tabular " + (d.tabular_mode || "off")),
       el("span", { class: "grow" }),
       chip(capture ? ("capture: " + d.capture_mode) : "capture: off", capture ? "ok" : "warn"),
-      capture ? null : el("button", {
-        class: "primary",
-        text: "Enable session-only inspection",
-        onclick: async function () {
-          try {
-            await api("/api/capture", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ mode: "session" }),
-            });
-            await render();
-          } catch (err) { showError(err); }
-        },
-      }),
+      d.capture_persisted ? chip("capture.db on disk", "warn") : null,
+      capture
+        ? el("button", { text: "Stop capturing", onclick: function () { setCapture("off"); } })
+        : el("button", {
+            class: "primary",
+            text: "Enable session-only inspection",
+            onclick: function () { setCapture("session"); },
+          }),
     );
     if (d.capture_mode === "off") {
       banner.append(el("span", { class: "muted", text: "payloads are not recorded until you enable it" }));
@@ -329,7 +345,7 @@ async function screenRequests() {
         el("td", { text: r.agent }),
         el("td", { text: r.provider }),
         el("td", { text: r.model || "—" }),
-        el("td", null, stateChip(r.state)),
+        el("td", null, upstreamChips(r)),
         el("td", { class: "num", text: r.latency_ms ? r.latency_ms + " ms" : "—" }),
         el("td", { class: "num", text: String(sum(r.redactions)) }));
     });
@@ -404,6 +420,7 @@ async function screenRequest(id) {
   const head = el("div", { class: "banner" },
     el("span", { class: "state-line", text: "Request #" + r.id + " — " + r.agent + " → " + r.provider + (r.model ? " (" + r.model + ")" : "") }),
     stateChip(r.state),
+    r.upstream_status >= 400 ? chip("upstream " + r.upstream_status, "bad") : null,
     chip(fmtWhen(r.received_at) + " → " + fmtWhen(r.completed_at)),
     r.latency_ms ? chip(r.latency_ms + " ms") : null);
 

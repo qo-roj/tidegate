@@ -453,3 +453,60 @@ func TestCaptureUpstreamCutMidResponseStream(t *testing.T) {
 		t.Errorf("want exactly 1 forward/error audit row, got %d", n)
 	}
 }
+
+// TestUpstream500CarriesStatusNotErrorState: Earl's option 3
+// (2026-12-02, resolving dr-zoidberg's 7th finding): an upstream that
+// ANSWERS with 5xx is a completed call — state stays ok, no D4 audit
+// row (that stays unanswered-only), but the status rides the record so
+// the dashboard shows `ok · upstream 500`.
+func TestUpstream500CarriesStatusNotErrorState(t *testing.T) {
+	srv, upstream, reg := makeCaptureServer(t)
+	_ = srv
+	upstream.statusCode = 500
+	upstream.responseBody = `{"error":"failed"}`
+
+	req := makeChatRequest(t, makeChatBody(t, []map[string]interface{}{
+		{"role": "user", "content": "hello"},
+	}), "openai")
+	rec := httptest.NewRecorder()
+	srv.handleProxy(rec, req)
+
+	records := reg.List(0, "", "", "", 10)
+	if len(records) != 1 {
+		t.Fatalf("%d records, want 1", len(records))
+	}
+	if records[0].State != capture.StateOK {
+		t.Errorf("state = %s, want ok (answered call)", records[0].State)
+	}
+	if records[0].UpstreamStatus != 500 {
+		t.Errorf("upstream status = %d, want 500", records[0].UpstreamStatus)
+	}
+	// The D4 audit row is for UNANSWERED calls only.
+	entries, err := srv.AuditLog.Query("", time.Now().Add(-time.Hour), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Action == "forward" && e.Tier == "error" {
+			t.Errorf("answered 5xx wrote a D4 error row: %+v", e)
+		}
+	}
+}
+
+// TestUpstream200CarriesStatus: a happy call carries its status too.
+func TestUpstream200CarriesStatus(t *testing.T) {
+	srv, _, reg := makeCaptureServer(t)
+
+	req := makeChatRequest(t, makeChatBody(t, []map[string]interface{}{
+		{"role": "user", "content": "hello"},
+	}), "openai")
+	srv.handleProxy(httptest.NewRecorder(), req)
+
+	records := reg.List(0, "", "", "", 10)
+	if len(records) != 1 {
+		t.Fatalf("%d records, want 1", len(records))
+	}
+	if records[0].State != capture.StateOK || records[0].UpstreamStatus != 200 {
+		t.Errorf("state/status = %s/%d, want ok/200", records[0].State, records[0].UpstreamStatus)
+	}
+}

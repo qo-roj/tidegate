@@ -405,6 +405,14 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
+	// The upstream ANSWERED — carry its status on the record. The
+	// state taxonomy stays as Earl specced it (an answered 5xx is a
+	// completed call, not upstream-error; only unanswered calls get
+	// the D4 audit row), but the dashboard can now show `ok · 500`
+	// so a wall of green never hides upstream breakage (option 3,
+	// 2026-12-02, resolving dr-zoidberg's 7th finding).
+	creq.UpstreamStatus = resp.StatusCode
+
 	// Check if this is a streaming response (SSE)
 	contentType := resp.Header.Get("Content-Type")
 	isStreaming := strings.Contains(contentType, "text/event-stream")

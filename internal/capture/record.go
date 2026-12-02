@@ -62,8 +62,15 @@ type RequestRecord struct {
 	Tiers       map[string]int `json:"tiers"`
 	Redactions  redact.Summary `json:"redactions"`
 	LatencyMs   int64          `json:"latency_ms"`
-	Stages      *[4]StageData  `json:"stages,omitempty"`
-	Truncated   [4]bool        `json:"truncated"`
+	// UpstreamStatus is the HTTP status the upstream answered with,
+	// when it answered at all. 0 = nothing to report (network
+	// failure, rejected, fail-closed). The record state stays
+	// proxy-faithful — an answered 5xx is still a completed call —
+	// but the dashboard shows `ok · 500` instead of bare green
+	// (Earl's option 3, 2026-12-02).
+	UpstreamStatus int           `json:"upstream_status,omitempty"`
+	Stages         *[4]StageData `json:"stages,omitempty"`
+	Truncated      [4]bool       `json:"truncated"`
 }
 
 // PayloadBytes returns the number of stored stage body bytes for the
