@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/qo-roj/tidegate/internal/audit"
+	"github.com/qo-roj/tidegate/internal/capture"
 	"github.com/qo-roj/tidegate/internal/metrics"
 	"github.com/qo-roj/tidegate/internal/route"
 	"github.com/qo-roj/tidegate/internal/vault"
@@ -89,6 +90,10 @@ type Server struct {
 	Vault *vault.Vault
 	// Metrics, when set, records request/redaction counters.
 	Metrics *metrics.Registry
+	// Registry, when set, records one capture.RequestRecord per proxied
+	// request for the dashboard. Nil-safe: every capture call no-ops
+	// without it, so non-dashboard setups are unchanged.
+	Registry *capture.Registry
 }
 
 // Client is one authorized gateway client (pre-shared key).
@@ -232,6 +237,16 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	if s.Metrics != nil {
 		s.Metrics.ObserveRequest(agent, provider)
 	}
+
+	// One request record per proxied request, completed at every terminal
+	// path below. The registry assigns the ID at Record time (arrival
+	// order is ID order); the handler never mints one.
+	var creq capture.RequestRecord
+	creq.ReceivedAt = time.Now()
+	creq.Agent = agent
+	creq.Provider = provider
+	capturing := s.captureEnabled()
+
 	if upstreamHost == "" {
 		if s.AuditLog != nil {
 			s.AuditLog.Record(audit.Entry{
@@ -243,6 +258,15 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				Notes:    "rejected: unknown API path prefix",
 			})
 		}
+		if s.Registry != nil {
+			creq.Provider = "(unknown)"
+		}
+		if capturing {
+			stages := [4]capture.StageData{}
+			stages[capture.StageForwarded] = capture.StageData{Body: "never sent upstream (rejected: unknown API path prefix)"}
+			creq.Stages = &stages
+		}
+		s.completeRequest(&creq, capture.StateRejected)
 		http.Error(w, "unknown API path prefix", http.StatusBadGateway)
 		return
 	}
@@ -251,12 +275,26 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		s.completeRequest(&creq, capture.StateRejected)
 		http.Error(w, "reading request body", http.StatusBadRequest)
 		return
 	}
 
+	if s.Registry != nil {
+		creq.Model = extractModel(body)
+	}
+	if capturing {
+		stages := [4]capture.StageData{}
+		stages[capture.StageReceived].Body = string(body)
+		creq.Stages = &stages
+	}
+
 	// Guard against nil router (fail-closed)
 	if s.Router == nil {
+		if capturing {
+			creq.Stages[capture.StageForwarded] = capture.StageData{Body: "never sent upstream (fail-closed: no router)"}
+		}
+		s.completeRequest(&creq, capture.StateFailClosed)
 		http.Error(w, "gateway processing error", http.StatusBadGateway)
 		return
 	}
@@ -272,8 +310,20 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		if s.Metrics != nil {
 			s.Metrics.IncFailClosed()
 		}
+		if capturing {
+			creq.Stages[capture.StageForwarded] = capture.StageData{Body: "never sent upstream (fail-closed: router error)"}
+		}
+		s.completeRequest(&creq, capture.StateFailClosed)
 		http.Error(w, "gateway processing error", http.StatusBadGateway)
 		return
+	}
+
+	if ctx != nil {
+		creq.Tiers = ctx.Tiers
+		creq.Redactions = ctx.Summary
+	}
+	if capturing {
+		creq.Stages[capture.StageForwarded].Body = string(modifiedBody)
 	}
 
 	if s.Metrics != nil && ctx != nil {
@@ -304,6 +354,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	upstreamReq, err := http.NewRequest(r.Method, "https://"+upstreamHost+upstreamPath, strings.NewReader(string(modifiedBody)))
 	if err != nil {
+		s.completeRequest(&creq, capture.StateFailClosed)
 		http.Error(w, "creating upstream request", http.StatusInternalServerError)
 		return
 	}
@@ -324,6 +375,20 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		if s.Metrics != nil {
 			s.Metrics.IncUpstreamError()
 		}
+		// D4: upstream failures get an audit row (tier "error") so
+		// `tidegate audit` and the dashboard agree on unanswered
+		// requests — previously this was a metrics counter only.
+		if s.AuditLog != nil {
+			s.AuditLog.Record(audit.Entry{
+				Agent:    agent,
+				Provider: provider,
+				Action:   "forward",
+				Target:   r.URL.Path,
+				Tier:     "error",
+				Notes:    fmt.Sprintf("upstream error: %v", err),
+			})
+		}
+		s.completeRequest(&creq, capture.StateUpstreamErr)
 		http.Error(w, fmt.Sprintf("upstream error: %v", err), http.StatusBadGateway)
 		return
 	}
@@ -334,10 +399,18 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	isStreaming := strings.Contains(contentType, "text/event-stream")
 
 	if isStreaming {
-		s.handleStreamingResponse(w, resp, ctx)
+		s.handleStreamingResponse(w, resp, ctx, &creq)
 	} else {
-		s.handleBatchResponse(w, resp, ctx)
+		s.handleBatchResponse(w, resp, ctx, &creq)
 	}
+
+	// Blocked is a property of the content, not the transport: a blocked
+	// request that still got its response is recorded as blocked.
+	state := capture.StateOK
+	if blocked {
+		state = capture.StateBlocked
+	}
+	s.completeRequest(&creq, state)
 }
 
 // copyResponseHeaders copies upstream response headers to the client,
@@ -364,7 +437,7 @@ func isHopByHop(headerName string) bool {
 }
 
 // handleBatchResponse handles non-streaming responses.
-func (s *Server) handleBatchResponse(w http.ResponseWriter, resp *http.Response, ctx *route.RequestContext) {
+func (s *Server) handleBatchResponse(w http.ResponseWriter, resp *http.Response, ctx *route.RequestContext, creq *capture.RequestRecord) {
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		http.Error(w, "reading upstream response", http.StatusBadGateway)
@@ -373,6 +446,11 @@ func (s *Server) handleBatchResponse(w http.ResponseWriter, resp *http.Response,
 
 	// Reverse-map tokens in the response using the per-request context
 	processed := s.Router.ProcessResponse(ctx, respBody)
+
+	if creq.Stages != nil {
+		creq.Stages[capture.StageModelReply] = capture.StageData{Body: string(respBody)}
+		creq.Stages[capture.StageReturned] = capture.StageData{Body: string(processed)}
+	}
 
 	copyResponseHeaders(w, resp)
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(processed)))
@@ -384,11 +462,11 @@ func (s *Server) handleBatchResponse(w http.ResponseWriter, resp *http.Response,
 // It pipes chunks through the stream redactor for token reverse-mapping.
 // The StreamRedactor is created once per response to maintain the boundary
 // buffer across chunks.
-func (s *Server) handleStreamingResponse(w http.ResponseWriter, resp *http.Response, ctx *route.RequestContext) {
+func (s *Server) handleStreamingResponse(w http.ResponseWriter, resp *http.Response, ctx *route.RequestContext, creq *capture.RequestRecord) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		// Fallback to batch mode if flushing not supported
-		s.handleBatchResponse(w, resp, ctx)
+		s.handleBatchResponse(w, resp, ctx, creq)
 		return
 	}
 
@@ -402,6 +480,13 @@ func (s *Server) handleStreamingResponse(w http.ResponseWriter, resp *http.Respo
 	// must persist across chunks to handle tokens split at boundaries
 	sr := s.Router.NewStreamRedactor(ctx)
 
+	// Stage tee: the Model-reply and Returned stage bodies accumulate with
+	// capped copies and true totals; a nil Stages (capture off or no
+	// registry) skips every copy — zero cost on the hot path.
+	tee := creq.Stages != nil
+	var replyBuf, retBuf []byte
+	replyLen, retLen := 0, 0
+
 	buf := make([]byte, 4096)
 	for {
 		n, err := resp.Body.Read(buf)
@@ -413,6 +498,12 @@ func (s *Server) handleStreamingResponse(w http.ResponseWriter, resp *http.Respo
 			} else {
 				processed = chunk
 			}
+			if tee {
+				replyLen += n
+				replyBuf = appendCapped(replyBuf, chunk)
+				retLen += len(processed)
+				retBuf = appendCapped(retBuf, processed)
+			}
 			w.Write(processed)
 			flusher.Flush()
 		}
@@ -421,14 +512,77 @@ func (s *Server) handleStreamingResponse(w http.ResponseWriter, resp *http.Respo
 		}
 	}
 
-	// Flush any remaining buffer
+	// Flush any remaining buffer — the tail belongs to Returned.
 	if sr != nil {
 		remaining := sr.Flush()
 		if len(remaining) > 0 {
+			if tee {
+				retLen += len(remaining)
+				retBuf = appendCapped(retBuf, remaining)
+			}
 			w.Write(remaining)
 			flusher.Flush()
 		}
 	}
+
+	if tee {
+		creq.Stages[capture.StageModelReply] = capture.StageData{Body: string(replyBuf), Bytes: replyLen}
+		creq.Truncated[capture.StageModelReply] = replyLen > len(replyBuf)
+		creq.Stages[capture.StageReturned] = capture.StageData{Body: string(retBuf), Bytes: retLen}
+		creq.Truncated[capture.StageReturned] = retLen > len(retBuf)
+	}
+}
+
+// captureEnabled reports whether payload stages are recorded this
+// request: session mode on an attached registry. Metadata records are
+// written whenever a registry exists; only the payload copies are gated,
+// so capture-off requests pay nothing on the hot path.
+func (s *Server) captureEnabled() bool {
+	if s.Registry == nil {
+		return false
+	}
+	return s.Registry.Mode() == capture.ModeSession
+}
+
+// completeRequest fills the terminal fields and stores the request
+// record. Nil registry: no-op.
+func (s *Server) completeRequest(creq *capture.RequestRecord, state string) {
+	if s.Registry == nil {
+		return
+	}
+	creq.State = state
+	creq.CompletedAt = time.Now()
+	if creq.ReceivedAt.IsZero() {
+		creq.ReceivedAt = creq.CompletedAt
+	}
+	creq.LatencyMs = creq.CompletedAt.Sub(creq.ReceivedAt).Milliseconds()
+	s.Registry.Record(*creq)
+}
+
+// extractModel pulls the top-level "model" field from a JSON request body
+// when present. Best-effort: non-JSON bodies yield "".
+func extractModel(body []byte) string {
+	var probe struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(body, &probe) == nil {
+		return probe.Model
+	}
+	return ""
+}
+
+// appendCapped appends src to dst without ever growing dst past the
+// stage-view cap. Bytes past the cap are dropped — the caller keeps
+// counting the true total.
+func appendCapped(dst, src []byte) []byte {
+	if len(dst) >= capture.DefaultMaxStageBytes {
+		return dst
+	}
+	take := capture.DefaultMaxStageBytes - len(dst)
+	if take > len(src) {
+		take = len(src)
+	}
+	return append(dst, src[:take]...)
 }
 
 // resolveUpstream determines the upstream API host from the request path.
