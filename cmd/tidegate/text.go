@@ -13,6 +13,7 @@ import (
 	"github.com/qo-roj/tidegate/internal/redact"
 	"github.com/qo-roj/tidegate/internal/route"
 	"github.com/qo-roj/tidegate/internal/tabular"
+	"github.com/qo-roj/tidegate/internal/textflow"
 )
 
 // cmdText redacts free-form text: arguments, a file, or stdin. Output is
@@ -84,17 +85,11 @@ Redacts sensitive data (IPs, emails, keys...) so it is safe to paste anywhere.`)
 		os.Exit(1)
 	}
 
-	router := route.New(cfg.RuleSet, nil, nil)
-	redactor := router.NewRedactor()
-	defer redactor.Clear()
-
-	tabOpts, tabMode, err := tabularOptions(cfg)
+	result, s, err := textflow.RunTextRedaction(cfg, content)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Tabular configuration error: %v\n", err)
 		os.Exit(1)
 	}
-
-	result, s := runTextWith(content, redactor, tabOpts, tabMode)
 
 	if err := writeTextOutput(result, *out); err != nil {
 		fmt.Fprintf(os.Stderr, "Error writing output: %v\n", err)

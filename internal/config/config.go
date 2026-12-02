@@ -119,6 +119,32 @@ func (t Tabular) Options() tabular.Options {
 // ParsedMode is the tabular mode as a Mode value.
 func (t Tabular) ParsedMode() tabular.Mode { return tabular.ParseMode(t.Mode) }
 
+// TabularOptions resolves the [tabular] policy and loads the per-install
+// salt. Nil options mean "off": no block is ever generalized on that path.
+// A salt that cannot be read is fatal rather than silently falling back to
+// a weak default, and apply mode refuses configurations that would leave
+// raw cells. One shared definition for all consumers — the gateway
+// (`tidegate start`), the CLI text path, and the dashboard pad via
+// internal/textflow — so the surfaces cannot drift.
+func (c *AppConfig) TabularOptions() (*tabular.Options, tabular.Mode, error) {
+	mode := c.Tabular.ParsedMode()
+	if mode == tabular.ModeOff {
+		return nil, tabular.ModeOff, nil
+	}
+	if mode == tabular.ModeApply {
+		if err := c.Tabular.ApplySafe(); err != nil {
+			return nil, mode, err
+		}
+	}
+	opts := c.Tabular.Options()
+	salt, err := tabular.LoadOrCreateSalt(c.Tabular.SaltFile)
+	if err != nil {
+		return nil, mode, err
+	}
+	opts.Salt = salt
+	return &opts, mode, nil
+}
+
 // knownGeneralizers are the names accepted in [tabular] disable.
 var knownGeneralizers = map[string]bool{
 	"email": true, "ip": true, "phone": true, "card": true, "ssn": true,

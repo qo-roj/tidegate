@@ -56,18 +56,18 @@ func TestTabularApplyRefusesUnsafePolicy(t *testing.T) {
 	cfg := &config.AppConfig{Tabular: config.Tabular{
 		Mode: "apply", Text: "keep", SaltFile: filepath.Join(dir, "salt"),
 	}}
-	if _, _, err := tabularOptions(cfg); err == nil {
+	if _, _, err := cfg.TabularOptions(); err == nil {
 		t.Fatal("apply + text=keep was accepted")
 	}
 
 	cfg.Tabular.Text = "hash"
 	cfg.Tabular.Disable = []string{"email"}
-	if _, _, err := tabularOptions(cfg); err == nil {
+	if _, _, err := cfg.TabularOptions(); err == nil {
 		t.Fatal("apply + disable=[email] was accepted")
 	}
 
 	cfg.Tabular.Disable = nil
-	opts, mode, err := tabularOptions(cfg)
+	opts, mode, err := cfg.TabularOptions()
 	if err != nil {
 		t.Fatalf("valid apply policy refused: %v", err)
 	}
