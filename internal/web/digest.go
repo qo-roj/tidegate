@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -100,7 +101,18 @@ func buildDigest(rec *capture.RequestRecord, v *vault.Vault) []digestChange {
 // note, never to wrong pairs.
 func blockedChanges(rec *capture.RequestRecord) []digestChange {
 	var fwd msgBody
-	if json.Unmarshal([]byte(rec.Stages[capture.StageForwarded].Body), &fwd) != nil {
+	fwdText := rec.Stages[capture.StageForwarded].Body
+	if json.Unmarshal([]byte(fwdText), &fwd) != nil {
+		// Third fallback: the Forwarded view itself is truncated past
+		// the cap (long real sessions). A raw-text marker count still
+		// tells the operator WHAT happened, if not which message.
+		if n := strings.Count(fwdText, redact.BlockMessage); n > 0 {
+			return []digestChange{{
+				Kind:   "blocked",
+				Before: fmt.Sprintf("%d blocked message(s) — Forwarded view truncated; open the panes to inspect", n),
+				After:  redact.BlockMessage,
+			}}
+		}
 		return nil
 	}
 	var in msgBody

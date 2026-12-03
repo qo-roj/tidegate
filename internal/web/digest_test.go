@@ -95,6 +95,24 @@ func TestBuildDigestTruncatedReceivedStillPairsBlocks(t *testing.T) {
 	}
 }
 
+func TestBuildDigestTruncatedForwardedCountsMarkers(t *testing.T) {
+	// The longest real sessions truncate the Forwarded view too. The
+	// digest must still say WHAT happened, from a raw-text marker count.
+	rec := capture.RequestRecord{}
+	stages := [4]capture.StageData{}
+	stages[capture.StageReceived] = capture.StageData{Body: `{"messages":[{"content":"huge session (cut mid-JSON at the 65536th byte and everything af`}
+	stages[capture.StageForwarded] = capture.StageData{Body: `{"messages":[{"content":"[Tidegate: access denied — content blocked]","role":"system"},{"content":"more conversation, also cut mid-str`}
+	rec.Stages = &stages
+
+	d := buildDigest(&rec, nil)
+	if len(d) != 1 || d[0].Kind != "blocked" {
+		t.Fatalf("want one marker-count summary, got %+v", d)
+	}
+	if !strings.Contains(d[0].Before, "1 blocked") || !strings.Contains(d[0].Before, "truncated") {
+		t.Fatalf("summary should count markers and name the truncation: %q", d[0].Before)
+	}
+}
+
 func TestBuildDigestNilStages(t *testing.T) {
 	if d := buildDigest(&capture.RequestRecord{}, nil); d != nil {
 		t.Fatalf("want nil digest without stages, got %+v", d)
