@@ -17,6 +17,7 @@ import (
 	"github.com/qo-roj/tidegate/internal/capture"
 	"github.com/qo-roj/tidegate/internal/config"
 	"github.com/qo-roj/tidegate/internal/metrics"
+	"github.com/qo-roj/tidegate/internal/vault"
 )
 
 //go:embed static
@@ -31,6 +32,7 @@ type Deps struct {
 	AuditLog        *audit.Log
 	Metrics         *metrics.Registry
 	Config          *config.AppConfig
+	Vault           *vault.Vault // resolves captured tokens for the digest; nil-safe
 	Version         string
 	ConfigLoadedAt  time.Time
 	Port            int

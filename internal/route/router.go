@@ -228,7 +228,7 @@ func (r *Router) ProcessRequestSession(body []byte, agent string, provider, sess
 				})
 			}
 			// Replace content with block message
-			setMessageContent(m, "[Tidegate: access denied — content blocked]")
+			setMessageContent(m, redact.BlockMessage)
 
 		case rules.TierLocalOnly:
 			// Send to Ollama for summarization

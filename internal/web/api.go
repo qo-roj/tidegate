@@ -102,10 +102,12 @@ func (d *Deps) handleOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// recOut is a registry record plus the inspector convenience flag.
+// recOut is a registry record plus the inspector convenience flag and
+// the human-readable digest derived from its captured stages.
 type recOut struct {
 	capture.RequestRecord
-	Captured bool `json:"captured"`
+	Captured bool           `json:"captured"`
+	Digest   []digestChange `json:"digest,omitempty"`
 }
 
 func (d *Deps) handleRequests(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +146,9 @@ func (d *Deps) handleRequestByID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "no such request (evicted or never recorded)")
 		return
 	}
-	writeJSON(w, http.StatusOK, recOut{RequestRecord: rec, Captured: rec.Stages != nil})
+	out := recOut{RequestRecord: rec, Captured: rec.Stages != nil}
+	out.Digest = buildDigest(&rec, d.Vault)
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (d *Deps) handleAudit(w http.ResponseWriter, r *http.Request) {

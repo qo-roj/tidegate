@@ -176,3 +176,22 @@ textarea#pad-in { width: 100%; min-height: 9.5rem; font-family: var(--mono); fon
 .muted { color: var(--ink-soft); font-size: 0.83rem; }
 .spread { display: flex; justify-content: space-between; align-items: center; gap: 0.8rem; flex-wrap: wrap; }
 .mt { margin-top: 0.7rem; }
+
+/* ---------- digest: what actually changed, before the raw panes ---------- */
+.digest { display: flex; flex-wrap: wrap; gap: 0.8rem; margin-top: 0.8rem; }
+.digest-group {
+  min-width: 260px; max-width: 480px; flex: 1 1 320px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 5px;
+  padding: 0.55rem 0.75rem;
+}
+.digest-group.d-blocked  { border-color: color-mix(in srgb, var(--signal) 45%, var(--line)); }
+.digest-group.d-redacted { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.digest-group.d-restored { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.digest-title { font-weight: 620; font-size: 0.82rem; margin-bottom: 0.4rem; }
+.digest-row { display: flex; gap: 0.4rem; align-items: baseline; padding: 0.14rem 0; font-size: 0.8rem; word-break: break-all; }
+.digest-cat { opacity: 0.55; text-transform: uppercase; font-size: 0.66rem; min-width: 3.4rem; }
+.digest-val { color: var(--ink); }
+.digest-arrow { opacity: 0.45; }
+.digest-tok { font-family: var(--mono); font-size: 0.76rem; color: var(--warn); }
+.digest-group.d-blocked .digest-tok { color: var(--signal); }
+.digest-group.d-restored .digest-tok { color: var(--ok); }

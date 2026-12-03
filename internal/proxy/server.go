@@ -335,6 +335,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	// Session identity: explicit header, else inferred from the
 	// conversation's own tokens, else a fingerprint of its opening.
 	session := vault.DeriveAndClaim(r.Header.Get(SessionHeader), identity, body, s.Vault)
+	creq.Session = session
 
 	// Process the request through the router (classify, redact, route)
 	ctx, modifiedBody, blocked, err := s.Router.ProcessRequestSession(body, agent, provider, session)

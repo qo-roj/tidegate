@@ -78,6 +78,7 @@ func OpenStore(dbPath string, ttl time.Duration) (*Store, error) {
 		id            INTEGER PRIMARY KEY AUTOINCREMENT,
 		capture_id    INTEGER NOT NULL DEFAULT 0,
 		upstream_status INTEGER NOT NULL DEFAULT 0,
+		session       TEXT NOT NULL DEFAULT '',
 		received_at   DATETIME NOT NULL,
 		completed_at  DATETIME,
 		agent         TEXT NOT NULL,
@@ -138,6 +139,21 @@ func OpenStore(dbPath string, ttl time.Duration) (*Store, error) {
 	}
 	if hasUpstreamStatus == 0 {
 		if _, err := db.Exec(`ALTER TABLE captured_requests ADD COLUMN upstream_status INTEGER NOT NULL DEFAULT 0`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrating capture schema: %w", err)
+		}
+	}
+
+	// Same in-place migration for the session column (the dashboard
+	// digest needs it to resolve captured tokens; old rows carry '' and
+	// simply render without token pairs).
+	var hasSession int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('captured_requests') WHERE name = 'session'`).Scan(&hasSession); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("inspecting capture schema: %w", err)
+	}
+	if hasSession == 0 {
+		if _, err := db.Exec(`ALTER TABLE captured_requests ADD COLUMN session TEXT NOT NULL DEFAULT ''`); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("migrating capture schema: %w", err)
 		}
@@ -240,11 +256,11 @@ func (s *Store) writer() {
 
 	stmt, err := s.db.Prepare(`INSERT INTO captured_requests
 		(capture_id, received_at, completed_at, agent, provider, model, state,
-		 tiers, redactions, latency_ms, upstream_status,
+		 tiers, redactions, latency_ms, upstream_status, session,
 		 stage1_body, stage1_bytes, stage2_body, stage2_bytes,
 		 stage3_body, stage3_bytes, stage4_body, stage4_bytes,
 		 trunc1, trunc2, trunc3, trunc4)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		// Can't prepare — the store is broken; drop silently like audit.
 		return
@@ -308,7 +324,7 @@ func insertArgs(rec RequestRecord) []any {
 		rec.ID, rec.ReceivedAt, nullTime(rec.CompletedAt), rec.Agent, rec.Provider,
 		rec.Model, rec.State,
 		marshalCounts(rec.Tiers), marshalCounts(rec.Redactions), rec.LatencyMs,
-		rec.UpstreamStatus,
+		rec.UpstreamStatus, rec.Session,
 	}
 	return append(args, stageArgs(rec)...)
 }
@@ -407,7 +423,7 @@ func (s *Store) Query(agent string, since time.Time, limit int) ([]RequestRecord
 	}
 
 	q := `SELECT capture_id AS id, received_at, completed_at, agent, provider, model, state,
-		tiers, redactions, latency_ms, upstream_status,
+		tiers, redactions, latency_ms, upstream_status, session,
 		stage1_body, stage1_bytes, stage2_body, stage2_bytes,
 		stage3_body, stage3_bytes, stage4_body, stage4_bytes,
 		trunc1, trunc2, trunc3, trunc4
@@ -443,14 +459,14 @@ func (s *Store) Query(agent string, since time.Time, limit int) ([]RequestRecord
 	var recs []RequestRecord
 	for rows.Next() {
 		var rec RequestRecord
-		var completed, model, tiers, redactions sql.NullString
+		var completed, model, tiers, redactions, session sql.NullString
 		var stageBody [NumStages]sql.NullString
 		var stageBytes [NumStages]sql.NullInt64
 		var trunc [NumStages]int
 
 		err := rows.Scan(
 			&rec.ID, &rec.ReceivedAt, &completed, &rec.Agent, &rec.Provider, &model,
-			&rec.State, &tiers, &redactions, &rec.LatencyMs, &rec.UpstreamStatus,
+			&rec.State, &tiers, &redactions, &rec.LatencyMs, &rec.UpstreamStatus, &session,
 			&stageBody[0], &stageBytes[0], &stageBody[1], &stageBytes[1],
 			&stageBody[2], &stageBytes[2], &stageBody[3], &stageBytes[3],
 			&trunc[0], &trunc[1], &trunc[2], &trunc[3],
@@ -460,6 +476,7 @@ func (s *Store) Query(agent string, since time.Time, limit int) ([]RequestRecord
 		}
 		rec.CompletedAt = parseTime(completed.String)
 		rec.Model = model.String
+		rec.Session = session.String
 		rec.Tiers = unmarshalCounts(tiers.String)
 		rec.Redactions = unmarshalCounts(redactions.String)
 
@@ -560,7 +577,7 @@ func (s *Store) queryAll(agent string, since time.Time) ([]RequestRecord, error)
 		return nil, nil
 	}
 	q := `SELECT capture_id AS id, received_at, completed_at, agent, provider, model, state,
-		tiers, redactions, latency_ms, upstream_status,
+		tiers, redactions, latency_ms, upstream_status, session,
 		stage1_body, stage1_bytes, stage2_body, stage2_bytes,
 		stage3_body, stage3_bytes, stage4_body, stage4_bytes,
 		trunc1, trunc2, trunc3, trunc4
@@ -594,14 +611,14 @@ func (s *Store) queryAll(agent string, since time.Time) ([]RequestRecord, error)
 	var recs []RequestRecord
 	for rows.Next() {
 		var rec RequestRecord
-		var completed, model, tiers, redactions sql.NullString
+		var completed, model, tiers, redactions, session sql.NullString
 		var stageBody [NumStages]sql.NullString
 		var stageBytes [NumStages]sql.NullInt64
 		var trunc [NumStages]int
 
 		err := rows.Scan(
 			&rec.ID, &rec.ReceivedAt, &completed, &rec.Agent, &rec.Provider, &model,
-			&rec.State, &tiers, &redactions, &rec.LatencyMs, &rec.UpstreamStatus,
+			&rec.State, &tiers, &redactions, &rec.LatencyMs, &rec.UpstreamStatus, &session,
 			&stageBody[0], &stageBytes[0], &stageBody[1], &stageBytes[1],
 			&stageBody[2], &stageBytes[2], &stageBody[3], &stageBytes[3],
 			&trunc[0], &trunc[1], &trunc[2], &trunc[3],
@@ -611,6 +628,7 @@ func (s *Store) queryAll(agent string, since time.Time) ([]RequestRecord, error)
 		}
 		rec.CompletedAt = parseTime(completed.String)
 		rec.Model = model.String
+		rec.Session = session.String
 		rec.Tiers = unmarshalCounts(tiers.String)
 		rec.Redactions = unmarshalCounts(redactions.String)
 

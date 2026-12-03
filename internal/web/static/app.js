@@ -443,6 +443,10 @@ async function screenRequest(id) {
     return;
   }
 
+  if (r.digest && r.digest.length) {
+    view.append(digestSection(r.digest));
+  }
+
   const replyLines = r.stages && r.stages[2] ? String(r.stages[2].body).split("\n") : null;
   view.append(el("div", { class: "panes" }, STAGES.map(function (s) {
     return stagePane(r, s, replyLines);
@@ -450,6 +454,39 @@ async function screenRequest(id) {
 
   footer.textContent = "";
   footer.append(chip("stage views capped at 64 KiB — true totals shown per pane"));
+}
+
+// ---------- Digest ----------
+// What actually changed, readable without opening the raw panes:
+// blocked messages, values sent to the model as tokens, and tokens the
+// model echoed that were restored on the way back.
+const DIGEST_KINDS = {
+  blocked: { title: "Blocked — never sent upstream", cls: "d-blocked" },
+  redacted: { title: "Sent to the model as tokens", cls: "d-redacted" },
+  restored: { title: "Restored in the reply", cls: "d-restored" },
+};
+
+function digestSection(items) {
+  const box = el("div", { class: "digest" });
+  const groups = { blocked: [], redacted: [], restored: [] };
+  for (const it of items) if (groups[it.kind]) groups[it.kind].push(it);
+  for (const kind of ["blocked", "redacted", "restored"]) {
+    const rows = groups[kind];
+    if (!rows.length) continue;
+    const g = DIGEST_KINDS[kind];
+    const sec = el("div", { class: "digest-group " + g.cls });
+    sec.append(el("div", { class: "digest-title", text: g.title + " · " + rows.length }));
+    for (const it of rows) {
+      const row = el("div", { class: "digest-row" });
+      if (it.category) row.append(el("span", { class: "digest-cat", text: it.category.toLowerCase() }));
+      row.append(el("span", { class: "digest-val", text: it.before }));
+      row.append(el("span", { class: "digest-arrow", text: "→" }));
+      row.append(el("span", { class: "digest-tok", text: it.after }));
+      sec.append(row);
+    }
+    box.append(sec);
+  }
+  return box;
 }
 
 function stagePane(r, s, replyLines) {

@@ -355,6 +355,7 @@ func cmdStart(args []string) {
 		AuditLog:        auditLog,
 		Metrics:         reg,
 		Config:          cfg,
+		Vault:           v,
 		Version:         Version,
 		ConfigLoadedAt:  time.Now(),
 		Port:            dashPort,

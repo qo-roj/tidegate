@@ -68,9 +68,13 @@ type RequestRecord struct {
 	// proxy-faithful — an answered 5xx is still a completed call —
 	// but the dashboard shows `ok · 500` instead of bare green
 	// (Earl's option 3, 2026-12-02).
-	UpstreamStatus int           `json:"upstream_status,omitempty"`
-	Stages         *[4]StageData `json:"stages,omitempty"`
-	Truncated      [4]bool       `json:"truncated"`
+	UpstreamStatus int `json:"upstream_status,omitempty"`
+	// Session is the vault session the request ran under. The dashboard
+	// digest resolves captured tokens through it; empty on records from
+	// before this field existed (the store column defaults to '').
+	Session   string        `json:"session,omitempty"`
+	Stages    *[4]StageData `json:"stages,omitempty"`
+	Truncated [4]bool       `json:"truncated"`
 }
 
 // PayloadBytes returns the number of stored stage body bytes for the
