@@ -165,6 +165,15 @@ func cmdStart(args []string) {
 		}
 	}
 
+	// Config-defined custom upstream routes ([upstream:<name>]
+	// sections), validated at config load. Refuse to start on a
+	// collision — a shadowed built-in prefix would silently redirect
+	// provider traffic.
+	if err := proxy.RegisterUpstreams(cfg.Upstreams); err != nil {
+		fmt.Fprintf(os.Stderr, "Error registering custom upstreams: %v\n", err)
+		os.Exit(1)
+	}
+
 	// Gateway mode = listener reachable by other machines. Refuse to serve
 	// unauthenticated on a non-loopback bind unless the operator explicitly
 	// acknowledges it.
@@ -200,6 +209,16 @@ func cmdStart(args []string) {
 	}
 	fmt.Printf("   Port: %d\n", cfg.Gateway.Port)
 	fmt.Printf("   Preset: %s\n", cfg.Gateway.Preset)
+	if len(cfg.Upstreams) > 0 {
+		names := make([]string, 0, len(cfg.Upstreams))
+		for name := range cfg.Upstreams {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			fmt.Printf("   Upstream: /%s → %s\n", name, cfg.Upstreams[name])
+		}
+	}
 	fmt.Printf("   Ollama: %s (%s)\n", cfg.Local.OllamaURL, cfg.Local.OllamaModel)
 	fmt.Println()
 

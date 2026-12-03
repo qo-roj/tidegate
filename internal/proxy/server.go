@@ -29,12 +29,34 @@ import (
 	"github.com/qo-roj/tidegate/internal/web"
 )
 
-// UpstreamRoutes maps path prefixes to upstream API hosts.
+// UpstreamRoutes maps path prefixes to upstream API hosts. The four
+// entries are the built-in provider routes; config-defined custom routes
+// ([upstream:<name>] sections) are merged in once at startup via
+// RegisterUpstreams, before the listener opens.
 var UpstreamRoutes = map[string]string{
 	"/anthropic": "api.anthropic.com",
 	"/openai":    "api.openai.com",
 	"/xai":       "api.x.ai",
 	"/mistral":   "api.mistral.ai",
+}
+
+// RegisterUpstreams merges config-defined custom routes into
+// UpstreamRoutes. Called once at startup, before the listener opens:
+// a name that collides with a built-in prefix (or an already-registered
+// custom one) is refused — shadowing a built-in would silently redirect
+// provider traffic and is always a config mistake, never an override.
+// Registration is two-phase (check all, then apply all) so a refused
+// entry can never leave a partial route set behind.
+func RegisterUpstreams(extra map[string]string) error {
+	for name := range extra {
+		if _, exists := UpstreamRoutes["/"+name]; exists {
+			return fmt.Errorf("upstream %q: prefix already routed (built-in prefixes cannot be shadowed)", name)
+		}
+	}
+	for name, host := range extra {
+		UpstreamRoutes["/"+name] = host
+	}
+	return nil
 }
 
 // hopByHopHeaders are per-connection headers that must not be forwarded

@@ -96,6 +96,10 @@ type AppConfig struct {
 	Tabular   Tabular
 	Dashboard Dashboard
 	Clients   []Client // gateway-mode clients, in config order
+	// Upstreams are config-defined custom routes ([upstream:<name>]
+	// sections): path-prefix name → upstream host. Merged over the
+	// built-in provider routes once at startup; validated at load time.
+	Upstreams map[string]string
 	RuleSet   *rules.RuleSet
 }
 
@@ -412,6 +416,13 @@ func Load(cliPort int, cliPreset string) (*AppConfig, error) {
 		return nil, err
 	}
 
+	// [upstream:<name>] custom routes: a bad name or host shape must fail
+	// here, not at first request — or worse, silently route provider
+	// traffic to a mistyped host.
+	if err := cfg.validateUpstreams(); err != nil {
+		return nil, err
+	}
+
 	return cfg, nil
 }
 
@@ -460,6 +471,19 @@ func applyGatewayBytes(cfg *AppConfig, data []byte) {
 			// later file must not wipe a valid earlier value (dual-model
 			// review 2026-09-28; for gateway keys this also prevents an
 			// accidental `bind =` from clearing to "" = all interfaces).
+			continue
+		}
+		// [upstream:<name>] custom routes. host is the only key; an
+		// empty value can never reach here (the shared empty check
+		// above), so a blank `host =` keeps an earlier layer's host.
+		if name, ok := strings.CutPrefix(section, "upstream:"); ok {
+			name = strings.TrimSpace(name)
+			if k == "host" {
+				if cfg.Upstreams == nil {
+					cfg.Upstreams = map[string]string{}
+				}
+				cfg.Upstreams[name] = v
+			}
 			continue
 		}
 		switch section {
@@ -541,6 +565,49 @@ func applyGatewayBytes(cfg *AppConfig, data []byte) {
 			}
 		}
 	}
+}
+
+// upstreamNameRe constrains [upstream:<name>] section names. The name
+// becomes a URL path segment and the provider label in audit rows, the
+// dashboard, and metrics — keep it lowercase/dashes so custom routes
+// behave exactly like the built-in prefixes.
+var upstreamNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// reservedUpstreamNames are already claimed by the proxy mux (/health)
+// and the dashboard (/ui, /api/*). Registering them as upstream names
+// would silently never match — the mux answers first — so refuse them
+// at load time.
+var reservedUpstreamNames = map[string]bool{"ui": true, "api": true, "health": true}
+
+// validateUpstreams checks the merged [upstream:<name>] routes from all
+// config layers. Name charset, reserved names, and host shape (bare
+// host[:port] — no scheme, no path) are all load-time errors, never
+// runtime surprises.
+func (c *AppConfig) validateUpstreams() error {
+	names := make([]string, 0, len(c.Upstreams))
+	for name := range c.Upstreams {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if !upstreamNameRe.MatchString(name) {
+			return fmt.Errorf("[upstream:%s]: name must be lowercase letters, digits and dashes (max 32)", name)
+		}
+		if reservedUpstreamNames[name] {
+			return fmt.Errorf("[upstream:%s]: name is reserved (already a Tidegate route)", name)
+		}
+		host := c.Upstreams[name]
+		if host == "" {
+			return fmt.Errorf("[upstream:%s]: host is empty", name)
+		}
+		if strings.ContainsAny(host, "/ ") || strings.HasPrefix(host, "http://") || strings.HasPrefix(host, "https://") {
+			return fmt.Errorf("[upstream:%s]: host must be a bare host[:port] (no scheme, no path)", name)
+		}
+		if len(host) > 253 {
+			return fmt.Errorf("[upstream:%s]: host is too long", name)
+		}
+	}
+	return nil
 }
 
 // splitCSVList parses a list-valued config entry. Bare comma-separated values
