@@ -66,6 +66,33 @@ Clients keep using the provider-prefixed paths (see README):
 | `/xai` | api.x.ai |
 | `/mistral` | api.mistral.ai |
 
+## Custom upstreams
+
+Providers outside the built-in four — OpenCode, Ollama Cloud, a LAN
+relay — are config-defined routes. One section per route, in the user
+config or a project `.tidegate.conf`:
+
+```ini
+[upstream:opencode-sid]
+host = opencode.ai
+```
+
+Clients use `http://<gateway>:8842/<name>/<rest-of-path>`; the prefix is
+stripped and the rest forwarded to `https://<host>/...`, exactly like a
+built-in prefix. The section name is the provider label in the audit
+log, dashboard and metrics — per-agent naming (`opencode-sid`) is the
+cheapest identity when a client harness cannot send
+`X-Tidegate-Agent`.
+
+Rules: names are lowercase letters, digits and dashes (max 32) and must
+never collide with a built-in prefix or the reserved `ui`, `api`,
+`health` — both refused at startup, never silently ignored. `host` is a
+bare host (optionally `:port`): no scheme, no path. Layering matches
+every other section: project config overrides user config, and an empty
+`host =` never wipes an earlier value. The client's Authorization header
+passes through untouched, so each client keeps using its own provider
+key.
+
 ## Client keys
 
 Three ways to define them (can be combined; project config beats user

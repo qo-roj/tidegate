@@ -63,6 +63,33 @@ providers:
     # Ollama goes direct, not through Tidegate — it IS the local model
 ```
 
+A provider that is not one of the four built-in prefixes needs a custom
+upstream first (see [Gateway Mode](gateway-mode.md)):
+
+```ini
+# ~/.config/tidegate/tidegate.conf — the section name is the path prefix
+[upstream:opencode-sid]
+host = opencode.ai
+```
+
+then point the provider at it and declare what the relay needs (verified
+2026-12-03 against opencode.ai):
+
+```bash
+hermes config set providers.opencode-go.base_url \
+  http://127.0.0.1:8842/opencode-sid/zen/go/v1 --force
+# opencode.ai rejects requests without a session id (400 MissingSessionID):
+hermes config set providers.opencode-go.session_affinity_header \
+  x-opencode-session --force
+# the credential keeps resolving from .env (never written to config.yaml):
+hermes config set providers.opencode-go.key_env OPENCODE_GO_API_KEY --force
+# labels the dashboard's agent column (stripped before upstream):
+hermes config set providers.opencode-go.extra_headers.X-Tidegate-Agent sid --force
+```
+
+A fresh session (`hermes chat -q …` one-shot) picks the change up
+immediately; a running gateway needs a restart.
+
 ### Grok CLI (xAI)
 
 ```bash
