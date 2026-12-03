@@ -94,29 +94,37 @@ func buildDigest(rec *capture.RequestRecord, v *vault.Vault) []digestChange {
 
 // blockedChanges pairs blocked forwarded messages with a preview of the
 // originals: role plus the first 80 runes of the content that never left
-// the machine.
+// the machine. Real agent sessions routinely exceed the 64 KiB stage-view
+// cap, so the Received body may be truncated mid-JSON and unparseable —
+// the pairing then degrades to the Forwarded side alone with an honest
+// note, never to wrong pairs.
 func blockedChanges(rec *capture.RequestRecord) []digestChange {
-	var in, fwd msgBody
-	if json.Unmarshal([]byte(rec.Stages[capture.StageReceived].Body), &in) != nil {
-		return nil
-	}
+	var fwd msgBody
 	if json.Unmarshal([]byte(rec.Stages[capture.StageForwarded].Body), &fwd) != nil {
 		return nil
 	}
+	var in msgBody
+	haveOriginal := json.Unmarshal([]byte(rec.Stages[capture.StageReceived].Body), &in) == nil
+
 	var out []digestChange
 	for i := range fwd.Messages {
-		if i >= len(in.Messages) || len(out) >= maxBlockedPreviews {
+		if len(out) >= maxBlockedPreviews {
 			break
 		}
 		if !strings.Contains(fwd.Messages[i].Content, redact.BlockMessage) {
 			continue
 		}
-		preview := in.Messages[i].Content
-		if utf8.RuneCountInString(preview) > 80 {
-			preview = string([]rune(preview)[:80]) + "…"
-		}
-		if role := in.Messages[i].Role; role != "" {
-			preview = role + ": " + preview
+		preview := "(original not pairable — Received view truncated)"
+		if haveOriginal && i < len(in.Messages) {
+			preview = in.Messages[i].Content
+			if utf8.RuneCountInString(preview) > 80 {
+				preview = string([]rune(preview)[:80]) + "…"
+			}
+			if role := in.Messages[i].Role; role != "" {
+				preview = role + ": " + preview
+			}
+		} else if role := fwd.Messages[i].Role; role != "" {
+			preview = role + ": (original not pairable — Received view truncated)"
 		}
 		out = append(out, digestChange{Kind: "blocked", Before: preview, After: redact.BlockMessage})
 	}

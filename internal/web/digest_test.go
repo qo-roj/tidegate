@@ -76,6 +76,25 @@ func TestBuildDigestDegradedWithoutVault(t *testing.T) {
 	}
 }
 
+func TestBuildDigestTruncatedReceivedStillPairsBlocks(t *testing.T) {
+	// Real agent sessions exceed the 64 KiB stage cap: the Received view
+	// is cut mid-JSON and unparseable. The blocked pairing must degrade
+	// to the Forwarded side with an honest note instead of vanishing.
+	rec := capture.RequestRecord{}
+	stages := [4]capture.StageData{}
+	stages[capture.StageReceived] = capture.StageData{Body: `{"messages":[{"role":"system","content":"You are Hermes… (cut mid-string at the`}
+	stages[capture.StageForwarded] = capture.StageData{Body: `{"messages":[{"content":"[Tidegate: access denied — content blocked]","role":"system"}]}`}
+	rec.Stages = &stages
+
+	d := buildDigest(&rec, nil)
+	if len(d) != 1 || d[0].Kind != "blocked" {
+		t.Fatalf("want one degraded blocked entry, got %+v", d)
+	}
+	if !strings.Contains(d[0].Before, "system") || !strings.Contains(d[0].Before, "truncated") {
+		t.Fatalf("degraded preview should name the role and the truncation: %q", d[0].Before)
+	}
+}
+
 func TestBuildDigestNilStages(t *testing.T) {
 	if d := buildDigest(&capture.RequestRecord{}, nil); d != nil {
 		t.Fatalf("want nil digest without stages, got %+v", d)
