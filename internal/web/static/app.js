@@ -87,10 +87,44 @@ const LABELS = {
   api_key: "API keys",
   db_url: "database connection strings",
 };
-function label(name) {
+const LABELS_SINGULAR = {
+  email: "email address",
+  ipv4: "IPv4 address",
+  ipv6: "IPv6 address",
+  mac_address: "MAC address",
+  phone: "phone number",
+  ssn: "social security number",
+  credit_card: "credit card number",
+  api_key: "API key",
+  db_url: "database connection string",
+  url_hostname: "URL hostname",
+};
+// Token categories as they appear inside "[TG:CAT:N:S]" (patterns.go).
+const CATEGORY_LABELS = {
+  CC: "credit card number",
+  DBURL: "database connection string",
+  EMAIL: "email address",
+  HOST: "hostname",
+  IBAN: "IBAN",
+  IP: "IP address",
+  JWT: "JWT",
+  KEY: "private key",
+  MAC: "MAC address",
+  PASSPORT: "passport number",
+  PHONE: "phone number",
+  SECRET: "secret",
+  SSN: "social security number",
+  TOKEN: "API token",
+  USER: "username",
+};
+function categoryLabel(cat) {
+  return CATEGORY_LABELS[cat] || String(cat || "").toLowerCase();
+}
+function label(name, n) {
+  if (n === 1 && LABELS_SINGULAR[name]) return LABELS_SINGULAR[name];
   if (LABELS[name]) return LABELS[name];
   const pretty = String(name).replace(/[_-]+/g, " ").trim();
-  return pretty ? pretty + "s" : "values";
+  return pretty ? pretty + (n === 1 ? "" : "s") : "values";
 }
 
 // ---------- shared bits ----------
@@ -424,19 +458,8 @@ async function screenRequest(id) {
     chip(fmtWhen(r.received_at) + " → " + fmtWhen(r.completed_at)),
     r.latency_ms ? chip(r.latency_ms + " ms") : null);
 
-  // Plain-language redaction chips.
-  const chipLine = el("div", { class: "chips mt" });
-  const names = Object.keys(r.redactions || {}).sort();
-  if (names.length) {
-    chipLine.append(el("span", { class: "muted", text: "replaced with tokens:" }));
-    for (const n of names) chipLine.append(chip(sum(r.redactions) && r.redactions[n] + " " + label(n), "warn"));
-  } else {
-    chipLine.append(chip("no redactions", "ok"));
-  }
-  if (r.tiers && r.tiers.blocked) chipLine.append(chip(r.tiers.blocked + " blocked block(s)", "bad"));
-
   view.textContent = "";
-  view.append(head, chipLine);
+  view.append(head, verdictSection(r));
 
   if (!r.captured) {
     view.append(el("p", { class: "muted mt", text: "Payload stages were not captured for this request (capture was off). Metadata above is complete; enable session capture on the Overview to record the four stages." }));
@@ -447,13 +470,73 @@ async function screenRequest(id) {
     view.append(digestSection(r.digest));
   }
 
-  const replyLines = r.stages && r.stages[2] ? String(r.stages[2].body).split("\n") : null;
-  view.append(el("div", { class: "panes" }, STAGES.map(function (s) {
-    return stagePane(r, s, replyLines);
-  })));
+  view.append(rawSection(r));
 
   footer.textContent = "";
   footer.append(chip("stage views capped at 64 KiB — true totals shown per pane"));
+}
+
+// verdictSection is the one-line answer before any payload: what, if
+// anything, was redacted — "this IP got redacted and that phone
+// number", in one calm sentence (Earl: quiet by default, detail on
+// demand).
+function verdictSection(r) {
+  const nRed = sum(r.redactions);
+  const nBlocked = (r.tiers && r.tiers.blocked) || 0;
+  const nPublic = (r.tiers && r.tiers.public) || 0;
+  let title, sub, cls;
+  if (nBlocked) {
+    title = nBlocked + " message" + (nBlocked === 1 ? "" : "s") + " blocked";
+    sub = "never left this machine";
+    cls = "bad";
+  } else if (nRed) {
+    const parts = Object.keys(r.redactions).sort().map(function (n) {
+      return r.redactions[n] + " " + label(n, r.redactions[n]);
+    });
+    title = nRed + " value" + (nRed === 1 ? "" : "s") + " redacted";
+    sub = parts.join(", ") + " — replaced with tokens before leaving this machine";
+    cls = "warn";
+  } else {
+    title = "Nothing redacted";
+    sub = nPublic
+      ? nPublic + " message block" + (nPublic === 1 ? "" : "s") + " classified public — passed through unchanged"
+      : "no sensitive values matched";
+    cls = "ok";
+  }
+  return el("div", { class: "verdict " + cls },
+    el("div", { class: "verdict-title", text: title }),
+    el("div", { class: "verdict-sub", text: sub }));
+}
+
+// rawSection is the noise toggle: the four full stage panes stay
+// behind one quiet disclosure, built lazily on first open, so the
+// summary is the default view.
+function rawSection(r) {
+  let built = false;
+  const replyLines = r.stages && r.stages[2] ? String(r.stages[2].body).split("\n") : null;
+  const panes = el("div", { class: "panes", style: "display:none;" });
+  let total = 0;
+  if (r.stages) {
+    for (const s of r.stages) total += s ? (s.bytes || 0) : 0;
+  }
+  const sizeNote = total ? " · " + fmtBytes(total) : "";
+  const closed = "Show raw payloads · 4 stages" + sizeNote;
+  const btn = el("button", {
+    class: "disclose",
+    "aria-expanded": "false",
+    text: closed,
+    onclick: function (ev) {
+      if (!built) {
+        for (const s of STAGES) panes.append(stagePane(r, s, replyLines));
+        built = true;
+      }
+      const open = panes.style.display === "none";
+      panes.style.display = open ? "" : "none";
+      ev.currentTarget.setAttribute("aria-expanded", open ? "true" : "false");
+      ev.currentTarget.textContent = open ? "Hide raw payloads · 4 stages" : closed;
+    },
+  });
+  return el("div", { class: "raw-section" }, btn, panes);
 }
 
 // ---------- Digest ----------
@@ -478,7 +561,7 @@ function digestSection(items) {
     sec.append(el("div", { class: "digest-title", text: g.title + " · " + rows.length }));
     for (const it of rows) {
       const row = el("div", { class: "digest-row" });
-      if (it.category) row.append(el("span", { class: "digest-cat", text: it.category.toLowerCase() }));
+      if (it.category) row.append(el("span", { class: "digest-cat", text: categoryLabel(it.category) }));
       row.append(el("span", { class: "digest-val", text: it.before }));
       row.append(el("span", { class: "digest-arrow", text: "→" }));
       row.append(el("span", { class: "digest-tok", text: it.after }));
