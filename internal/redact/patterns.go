@@ -264,9 +264,20 @@ func ExtendedPatterns() []*Pattern {
 			Enabled:  false,
 		},
 		// IBAN
+		//
+		// Group-of-4 spacing is the human form (`NL91 ABNA 0417 1643
+		// 00`) — the compact-only regex never matched it, so a spaced
+		// IBAN fell through to credit_card, which sliced a Luhn-valid
+		// 16-digit window out of the middle (Earl's pad test,
+		// 2026-12-07). Spaces/hyphens between groups are now optional;
+		// the last group may be 1-3 chars (Norwegian 15-char IBANs).
+		// iban runs BEFORE credit_card in patternNames so the whole
+		// span is claimed before a PAN window can slice it — the same
+		// specific-before-generic rule that orders database_connection
+		// before email.
 		{
 			Name:     "iban",
-			Regex:    regexp.MustCompile(`\b[A-Z]{2}\d{2}[A-Z0-9]{4}\d{7}(?:[A-Z0-9]?){0,16}\b`),
+			Regex:    regexp.MustCompile(`\b[A-Z]{2}\d{2}(?:[ \-]?[A-Z0-9]{4}){2,7}(?:[ \-]?[A-Z0-9]{1,3})?\b`),
 			Category: "IBAN",
 			Enabled:  false,
 		},
@@ -393,6 +404,46 @@ func ExtendedPatterns() []*Pattern {
 			Group:    1,
 			Enabled:  false,
 		},
+
+		// Labeled hostname — structure-anchored (Group 1 = host).
+		// `Host:` / `Hostname <value>` at line start: HTTP header
+		// dumps, /etc/hosts-style snippets, inventory notes
+		// (`Hostname www.myhost.com ...`). The separator is optional
+		// (Earl's pad writes the label bare), so the value must be
+		// hostname-shaped — it must contain a dot — or prose like
+		// "Hostname is down" would tokenize the word "is". A bare
+		// hostname regex would false-positive on ordinary words; the
+		// line-start label anchor keeps precision. Only the first
+		// value is redacted; the rest of the line is other patterns'
+		// business.
+		{
+			Name:     "labeled_hostname",
+			Regex:    regexp.MustCompile(`(?im)^[ 	]*host(?:name)?[ 	]*[:=]?[ 	]*([a-zA-Z0-9][a-zA-Z0-9.\-]*\.[a-zA-Z]{2,})`),
+			Category: "HOST",
+			Group:    1,
+			Enabled:  false,
+		},
+
+		// Labeled credentials — structure-anchored (Group 1 = the
+		// value). `User: John` / `Pass: my secret password` at line
+		// start: the label sits at the head of the line (optionally
+		// indented) followed by : or =, so prose like "the user
+		// experience" never matches. The value runs to end of line;
+		// the label itself survives so the shape stays readable.
+		{
+			Name:     "credential_username",
+			Regex:    regexp.MustCompile(`(?im)^[ 	]*(?:user(?:name)?|login|account)[ 	]*[:=][ 	]*(\S[^\n]*?)[ 	]*$`),
+			Category: "USER",
+			Group:    1,
+			Enabled:  false,
+		},
+		{
+			Name:     "credential_password",
+			Regex:    regexp.MustCompile(`(?im)^[ 	]*(?:pass(?:word|wd|phrase)?|pwd|secret|token)[ 	]*[:=][ 	]*(\S[^\n]*?)[ 	]*$`),
+			Category: "SECRET",
+			Group:    1,
+			Enabled:  false,
+		},
 	}
 	return append(DefaultPatterns(), extra...)
 }
@@ -417,10 +468,11 @@ var patternNames = []string{
 	"api_key_github", "api_key_openai", "api_key_anthropic",
 	"api_key_aws", "api_key_aws_secret", "api_key_google", "api_key_stripe",
 	"api_key_slack", "api_key_gitlab", "bearer_token", "email", "ipv4_private",
-	"ipv4", "ipv6", "ipv6_leading", "mac_address", "credit_card", "ssn_us",
-	"phone", "hostname_internal", "iban", "passport", "high_entropy_secret",
+	"ipv4", "ipv6", "ipv6_leading", "mac_address", "iban", "credit_card", "ssn_us",
+	"phone", "hostname_internal", "passport", "high_entropy_secret",
 	"syslog_hostname", "passwd_username", "accesslog_hostname",
-	"docroot_hostname", "url_hostname",
+	"docroot_hostname", "url_hostname", "labeled_hostname",
+	"credential_username", "credential_password",
 }
 
 // AllPatterns returns every known pattern (defaults plus extended). Extended

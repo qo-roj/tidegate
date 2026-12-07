@@ -547,3 +547,142 @@ func TestIPv4PrivateOrdering(t *testing.T) {
 		t.Errorf("ipv4 = %d, want 1 (public 8.8.8.8)", s["ipv4"])
 	}
 }
+
+// Earl's pad test (2026-12-07): a spaced IBAN fell through to
+// credit_card, which sliced a Luhn-valid 16-digit window out of the
+// middle. With the spaced-group regex and iban ordered before
+// credit_card, the whole IBAN is claimed as one span.
+func TestIbanSpacedWhole(t *testing.T) {
+	r := newTestRedactor("iban")
+	out, s := r.Redact("IBAN NL76 7568 7578 8658 8767 8578 9757\n")
+	if !strings.Contains(out, "IBAN [TG:IBAN:1:00000000]") {
+		t.Errorf("spaced IBAN not redacted whole: %q", out)
+	}
+	if strings.Contains(out, "7568") {
+		t.Errorf("IBAN digits leaked: %q", out)
+	}
+	if s["iban"] != 1 {
+		t.Errorf("summary = %v, want iban: 1", s)
+	}
+}
+
+func TestIbanCompactStillMatches(t *testing.T) {
+	r := newTestRedactor("iban")
+	out, _ := r.Redact("DE89370400440532013000\n")
+	if !strings.Contains(out, "[TG:IBAN:1:00000000]") {
+		t.Errorf("compact IBAN regressed: %q", out)
+	}
+}
+
+func TestIbanBeforeCreditCard(t *testing.T) {
+	// The exact line from Earl's pad: with both patterns enabled the
+	// IBAN claims the span first — no Luhn-valid CC slice, no residue.
+	r := newTestRedactor("iban", "credit_card")
+	out, s := r.Redact("IBAN NL76 7568 7578 8658 8767 8578 9757\n")
+	if !strings.Contains(out, "[TG:IBAN:1:00000000]") {
+		t.Errorf("IBAN not claimed before credit_card: %q", out)
+	}
+	if strings.Contains(out, "[TG:CC:") {
+		t.Errorf("credit card sliced the IBAN: %q", out)
+	}
+	if _, ok := s["credit_card"]; ok {
+		t.Errorf("credit_card fired on IBAN digits: %v", s)
+	}
+}
+
+// A 20-digit separated run is not a PAN (real PANs are 13-19 digits);
+// every boundary-respecting window fails Luhn, so the whole run
+// passes through — Earl's fake test card behaves this way by design.
+func TestCreditCardTwentyDigitRunPasses(t *testing.T) {
+	r := newTestRedactor("credit_card")
+	out, s := r.Redact("Credit card number 7384 6865 6785 7558 8744\n")
+	if strings.Contains(out, "[TG:CC:") {
+		t.Errorf("20-digit run tokenized as CC: %q", out)
+	}
+	if _, ok := s["credit_card"]; ok {
+		t.Errorf("summary should be empty: %v", s)
+	}
+}
+
+func TestLabeledHostname(t *testing.T) {
+	r := newTestRedactor("labeled_hostname")
+	out, s := r.Redact("Hostname www.myhost.com myhost.com Https://myhost.com\n")
+	if !strings.Contains(out, "Hostname [TG:HOST:1:00000000] myhost.com Https://myhost.com") {
+		t.Errorf("labeled hostname not redacted: %q", out)
+	}
+	if s["labeled_hostname"] != 1 {
+		t.Errorf("summary = %v, want labeled_hostname: 1", s)
+	}
+	// Prose mid-line never matches: no line-start label.
+	out, _ = r.Redact("the hostname of that box is fine\n")
+	if strings.Contains(out, "[TG:") {
+		t.Errorf("prose false positive: %q", out)
+	}
+}
+
+func TestCredentialLabels(t *testing.T) {
+	r := newTestRedactor("credential_username", "credential_password")
+	out, s := r.Redact("User: John \nPass: my secret password \n")
+	if !strings.Contains(out, "User: [TG:USER:1:00000000]") {
+		t.Errorf("labeled username not redacted: %q", out)
+	}
+	if !strings.Contains(out, "Pass: [TG:SECRET:1:00000000]") {
+		t.Errorf("labeled password not redacted: %q", out)
+	}
+	if strings.Contains(out, "John") || strings.Contains(out, "secret password") {
+		t.Errorf("credential values leaked: %q", out)
+	}
+	if s["credential_username"] != 1 || s["credential_password"] != 1 {
+		t.Errorf("summary = %v", s)
+	}
+	// Prose with the words but no line-start label never matches.
+	out, _ = r.Redact("Every user logs in with the pass phrase they like\n")
+	if strings.Contains(out, "[TG:") {
+		t.Errorf("prose false positive: %q", out)
+	}
+}
+
+// Earl's full pad text, server-preset pattern set — the end-to-end
+// expectation after the 2026-12-07 fixes.
+func TestEarlPadScenario(t *testing.T) {
+	r := newTestRedactor("ipv4", "phone", "url_hostname", "labeled_hostname",
+		"credit_card", "iban", "credential_username", "credential_password")
+	in := "IP address 1.1.1.1\n" +
+		"Number +44 38648392748\n" +
+		"Hostname www.myhost.com myhost.com Https://myhost.com\n" +
+		"Credit card number 7384 6865 6785 7558 8744\n" +
+		"IBAN NL76 7568 7578 8658 8767 8578 9757\n" +
+		"User: John \n" +
+		"Pass: my secret password \n"
+	out, s := r.Redact(in)
+	want := []string{
+		"IP address [TG:IP:1:00000000]",
+		"Number [TG:PHONE:1:00000000]",
+		"Hostname [TG:HOST:",
+		"myhost.com Https://[TG:HOST:",
+		"Credit card number 7384 6865 6785 7558 8744",
+		"IBAN [TG:IBAN:1:00000000]",
+		"User: [TG:USER:1:00000000]",
+		"Pass: [TG:SECRET:1:00000000]",
+	}
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			t.Errorf("missing %q in output:\n%s", w, out)
+		}
+	}
+	// The Hostname line carries exactly two HOST tokens: the labeled
+	// value and the URL host. url_hostname runs before
+	// labeled_hostname, so the URL host is HOST:1 and the labeled
+	// value HOST:2.
+	if got := strings.Count(out, "[TG:HOST:"); got != 2 {
+		t.Errorf("want 2 HOST tokens on the hostname line, got %d:\n%s", got, out)
+	}
+	for _, leak := range []string{"1.1.1.1", "38648392748", "www.myhost.com Https", "NL76", "John", "secret password"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("leaked %q in output:\n%s", leak, out)
+		}
+	}
+	if s["iban"] != 1 || s["credit_card"] != 0 {
+		t.Errorf("summary = %v", s)
+	}
+}

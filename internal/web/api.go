@@ -196,15 +196,19 @@ type redactResponse struct {
 // patternLabels maps well-known pattern names to human phrasing; the
 // prettify fallback covers the rest.
 var patternLabels = map[string]string{
-	"email":       "email addresses",
-	"ipv4":        "IPv4 addresses",
-	"ipv6":        "IPv6 addresses",
-	"mac_address": "MAC addresses",
-	"phone":       "phone numbers",
-	"ssn":         "social security numbers",
-	"credit_card": "credit card numbers",
-	"api_key":     "API keys",
-	"db_url":      "database connection strings",
+	"email":               "email addresses",
+	"ipv4":                "IPv4 addresses",
+	"ipv6":                "IPv6 addresses",
+	"mac_address":         "MAC addresses",
+	"phone":               "phone numbers",
+	"ssn":                 "social security numbers",
+	"credit_card":         "credit card numbers",
+	"api_key":             "API keys",
+	"db_url":              "database connection strings",
+	"iban":                "IBANs",
+	"labeled_hostname":    "labeled hostnames",
+	"credential_username": "labeled usernames",
+	"credential_password": "labeled passwords",
 }
 
 func handleRedactImpl(d *Deps, w http.ResponseWriter, r *http.Request) {
