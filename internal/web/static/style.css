@@ -107,6 +107,9 @@ h2:first-child { margin-top: 0; }
 .counter .l { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-soft); }
 .counter.bad .n { color: var(--signal); }
 .counter.warn .n { color: var(--warn); }
+a.counter-link { display: block; text-decoration: none; color: inherit; }
+a.counter-link .counter { height: 100%; }
+a.counter-link:hover .counter { border-color: var(--ink); background: color-mix(in srgb, var(--tok-bg) 25%, var(--card)); }
 
 /* ---------- tables ---------- */
 table { border-collapse: collapse; width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; font-size: 0.9rem; }

@@ -187,7 +187,7 @@ function setPoll(fn, ms) {
 
 const ROUTES = [
   [/^#\/overview$/, function () { return screenOverview(); }],
-  [/^#\/requests$/, function () { return screenRequests(); }],
+  [/^#\/requests(?:\?(.*))?$/, function (m) { return screenRequests(m[1] || ""); }],
   [/^#\/request\/(\d+)$/, function (m) { return screenRequest(m[1]); }],
   [/^#\/pad$/, function () { return screenPad(); }],
 ];
@@ -215,87 +215,131 @@ function route() {
 async function screenOverview() {
   const my = epoch; // stale-screen guard: navigation during the first
   // load must not re-arm this screen's poll afterwards
+
+  // The skeleton is built ONCE; the poll only updates values in
+  // place. Rebuilding the whole view every 2 s collapsed the document
+  // and clamped the scroll back to the top (Earl, 2026-12-07).
+  let built = false;
+  const stateLine = el("span", { class: "state-line" });
+  const chipPort = chip("");
+  const chipOllama = chip("");
+  const chipPreset = chip("");
+  const chipTabular = chip("");
+  const chipCapture = chip("");
+  const chipPersist = chip("capture.db on disk", "warn");
+  chipPersist.style.display = "none";
+  const offNote = el("span", { class: "muted", style: "display:none;", text: "payloads are not recorded until you enable it" });
+  const captureCtl = el("span", { class: "chips" });
+  const banner = el("div", { class: "banner" },
+    stateLine, chipPort, chipOllama, chipPreset, chipTabular,
+    el("span", { class: "grow" }),
+    chipCapture, chipPersist, captureCtl, offNote);
+
+  // Counter tiles — each drills into a filtered request list.
+  const TILES = [
+    { key: "requests", l: "requests inspected", cls: "", href: "#/requests?show=all" },
+    { key: "redactions", l: "values redacted", cls: "ok", href: "#/requests?show=red" },
+    { key: "blocked", l: "requests blocked", cls: "bad", href: "#/requests?state=blocked" },
+    { key: "upstream", l: "unanswered upstream", cls: "bad", href: "#/requests?state=upstream-error" },
+    { key: "failclosed", l: "failed closed", cls: "warn", href: "#/requests?state=fail-closed" },
+    { key: "cachehits", l: "cache hits", cls: "", href: null },
+  ];
+  const tileEls = TILES.map(function (t) {
+    const n = el("div", { class: "n", text: "0" });
+    const inner = el("div", { class: "counter" + (t.cls ? " " + t.cls : "") }, n, el("div", { class: "l", text: t.l }));
+    return { key: t.key, n: n, node: t.href ? el("a", { href: t.href, class: "counter-link" }, inner) : inner };
+  });
+
+  const agentsBox = el("div");
+  const patBox = el("div");
+  const tierBox = el("div");
+  const recentBox = el("div");
+
+  function setCapture(mode) {
+    api("/api/capture", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: mode }),
+    }).then(render).catch(showError);
+  }
+
   async function render() {
     const d = await api("/api/overview");
     const st = d.stats || {};
-    view.textContent = "";
-
-    // Status banner: is it running, is it capturing? The runtime toggle
-    // is one click in BOTH directions — a stop affordance is the
-    // privacy control as much as the enable (review round 2,
-    // dr-zoidberg).
     const capture = d.capture_mode === "session" || d.capture_mode === "persist";
-    const setCapture = async function (mode) {
-      try {
-        await api("/api/capture", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mode: mode }),
-        });
-        await render();
-      } catch (err) { showError(err); }
-    };
-    const banner = el("div", { class: "banner" + (capture ? "" : " warn") },
-      el("span", { class: "state-line", text: d.health === "ok" ? "Gateway running" : "Gateway: " + d.health }),
-      chip("port " + (d.port || "—")),
-      chip(d.ollama_available ? "Ollama available" : "Ollama not available", d.ollama_available ? "ok" : "warn"),
-      chip("preset " + (d.preset || "—")),
-      chip("tabular " + (d.tabular_mode || "off")),
-      el("span", { class: "grow" }),
-      chip(capture ? ("capture: " + d.capture_mode) : "capture: off", capture ? "ok" : "warn"),
-      d.capture_persisted ? chip("capture.db on disk", "warn") : null,
-      capture
-        ? el("button", { text: "Stop capturing", onclick: function () { setCapture("off"); } })
-        : el("button", {
-            class: "primary",
-            text: "Enable session-only inspection",
-            onclick: function () { setCapture("session"); },
-          }),
-    );
-    if (d.capture_mode === "off") {
-      banner.append(el("span", { class: "muted", text: "payloads are not recorded until you enable it" }));
+
+    if (!built) {
+      view.append(banner,
+        el("div", { class: "counters" }, tileEls.map(function (t) { return t.node; })),
+        el("h2", { text: "Requests by agent × provider" }), agentsBox,
+        el("h2", { text: "Redactions by pattern" }), patBox,
+        el("h2", { text: "Content blocks by tier" }), tierBox,
+        el("h2", { text: "Recent activity" }), recentBox);
+      built = true;
     }
-    view.append(banner);
 
-    // Headline counters — the leak-prevention story first.
-    view.append(el("div", { class: "counters" },
-      counter(sum(st.requests), "requests inspected", ""),
-      counter(sum(st.redactions), "values redacted", "ok"),
-      counter(st.blocked_requests, "requests blocked", "bad"),
-      counter(st.upstream_errors, "unanswered upstream", "bad"),
-      counter(st.fail_closed, "failed closed", "warn"),
-      counter(st.redaction_cache_hits, "cache hits", ""),
-    ));
+    // Banner values, in place.
+    stateLine.textContent = d.health === "ok" ? "Gateway running" : "Gateway: " + d.health;
+    chipPort.textContent = "port " + (d.port || "—");
+    chipOllama.textContent = d.ollama_available ? "Ollama available" : "Ollama not available";
+    chipOllama.className = "chip " + (d.ollama_available ? "ok" : "warn");
+    chipPreset.textContent = "preset " + (d.preset || "—");
+    chipTabular.textContent = "tabular " + (d.tabular_mode || "off");
+    banner.className = "banner" + (capture ? "" : " warn");
+    chipCapture.textContent = capture ? ("capture: " + d.capture_mode) : "capture: off";
+    chipCapture.className = "chip " + (capture ? "ok" : "warn");
+    chipPersist.style.display = d.capture_persisted ? "" : "none";
+    offNote.style.display = d.capture_mode === "off" ? "" : "none";
+    // The capture toggle is the only stateful control — it is small
+    // and pinned to the top of the banner, so rebuilding it never
+    // disturbs the scroll position of the page below.
+    captureCtl.textContent = "";
+    captureCtl.append(capture
+      ? el("button", { text: "Stop capturing", onclick: function () { setCapture("off"); } })
+      : el("button", {
+          class: "primary",
+          text: "Enable session-only inspection",
+          onclick: function () { setCapture("session"); },
+        }));
 
-    // Agent × provider table.
-    view.append(el("h2", { text: "Requests by agent × provider" }));
-    view.append(kvTable(st.requests, "agent / provider"));
+    // Counter tiles.
+    const vals = {
+      requests: sum(st.requests),
+      redactions: sum(st.redactions),
+      blocked: st.blocked_requests,
+      upstream: st.upstream_errors,
+      failclosed: st.fail_closed,
+      cachehits: st.redaction_cache_hits,
+    };
+    for (const t of tileEls) t.n.textContent = String(vals[t.key] === undefined || vals[t.key] === null ? 0 : vals[t.key]);
 
-    // Redactions by pattern with plain labels.
-    view.append(el("h2", { text: "Redactions by pattern" }));
+    // Tables — section contents are swapped in place; the sections sit
+    // below the counters so height changes never collapse the page.
+    agentsBox.textContent = "";
+    agentsBox.append(kvTable(st.requests, "agent / provider"));
+
     const patRows = Object.keys(st.redactions || {}).sort().map(function (name) {
       return { key: name + " — " + label(name), n: st.redactions[name] };
     });
-    view.append(rowsTable(patRows));
+    patBox.textContent = "";
+    patBox.append(rowsTable(patRows));
 
-    // Tiers.
-    view.append(el("h2", { text: "Content blocks by tier" }));
     const tierRows = Object.keys(st.tiers || {}).sort().map(function (name) {
       return { key: name, n: st.tiers[name] };
     });
-    view.append(rowsTable(tierRows.length ? tierRows : [{ key: "none yet", n: "" }]));
+    tierBox.textContent = "";
+    tierBox.append(rowsTable(tierRows.length ? tierRows : [{ key: "none yet", n: "" }]));
 
     // Recent activity strip.
-    view.append(el("h2", { text: "Recent activity" }));
     const recent = await api("/api/requests?limit=20");
-    view.append(requestsTable(recent.slice().reverse(), false));
+    recentBox.textContent = "";
+    recentBox.append(requestsTable(recent.slice().reverse(), false));
 
     footer.textContent = "";
     footer.append(el("span", { class: "chips" },
       chip("v " + (d.version || "?")),
       chip("config loaded " + fmtLoaded(d.config_loaded_at)),
-      chip("records " + d.capture_stats.records + " · staged " + d.capture_stats.staged),
-    ));
+      chip("records " + d.capture_stats.records + " · staged " + d.capture_stats.staged)));
   }
   await render();
   if (epoch !== my) return;
@@ -325,11 +369,14 @@ function kvTable(map, firstCol) {
 }
 
 // ---------- Requests ----------
-async function screenRequests() {
+async function screenRequests(qs) {
   const my = epoch; // stale-screen guard (see screenOverview)
+  const params = new URLSearchParams(qs || "");
+  // Hash params pre-set the filters — the overview counter tiles
+  // link here (e.g. #/requests?show=red, #/requests?state=blocked).
+  let show = params.get("show") || "interesting"; // interesting | red | all
   let lastId = 0;
-  let agent = "", provider = "", state = "";
-  let interestingOnly = true;
+  let agent = params.get("agent") || "", provider = params.get("provider") || "", state = params.get("state") || "";
   const seenAgents = new Set();
   const seenProviders = new Set();
 
@@ -338,12 +385,18 @@ async function screenRequests() {
     list.textContent = "";
     reload();
   }
+  const selShow = el("select", { onchange: function () { show = selShow.value; refilter(); } });
+  for (const s of [["interesting", "redactions & blocks"], ["red", "redactions only"], ["all", "everything"]]) {
+    selShow.append(el("option", { value: s[0], text: s[1] }));
+  }
+  selShow.value = show;
   const selAgent = el("select", { onchange: function () { agent = selAgent.value; refilter(); } });
   const selProvider = el("select", { onchange: function () { provider = selProvider.value; refilter(); } });
   const selState = el("select", { onchange: function () { state = selState.value; refilter(); } });
   for (const s of ["", "ok", "blocked", "upstream-error", "fail-closed", "rejected"]) {
     selState.append(el("option", { value: s, text: s || "any state" }));
   }
+  selState.value = state;
 
   const list = el("div", { class: "req-list" });
   const countEl = el("span", { class: "muted", style: "display:block; margin:0.3rem 0;" });
@@ -361,7 +414,9 @@ async function screenRequests() {
     selProvider.value = provider;
   }
 
-  function isInteresting(r) {
+  function passes(r) {
+    if (show === "all") return true;
+    if (show === "red") return sum(r.redactions) > 0;
     if (r.state !== "ok") return true;
     if (r.tiers && r.tiers.blocked) return true;
     if (sum(r.redactions)) return true;
@@ -378,9 +433,7 @@ async function screenRequests() {
   }
 
   function rows(recs) {
-    return recs.filter(function (r) {
-      return !interestingOnly || isInteresting(r);
-    }).map(function (r) {
+    return recs.filter(passes).map(function (r) {
       return el("div", {
         class: "req-row click",
         onclick: function () { location.hash = "#/request/" + r.id; },
@@ -411,16 +464,15 @@ async function screenRequests() {
       }
       while (list.children.length > 300) list.lastChild.remove();
     }
-    countEl.textContent = list.children.length + " shown" + (interestingOnly ? " (redactions & blocks only)" : " (all)");
+    const mode = show === "all" ? "everything" : show === "red" ? "redactions only" : "redactions & blocks only";
+    countEl.textContent = list.children.length + " shown (" + mode + ")";
   }
 
   view.textContent = "";
   view.append(
     el("h2", { text: "Requests" }),
     el("div", { class: "filters" },
-      el("label", { class: "checkbox-label" },
-        el("input", { type: "checkbox", checked: "checked", onchange: function (ev) { interestingOnly = ev.target.checked; refilter(); } }),
-        el("span", { text: "redactions & blocks only" })),
+      el("label", { text: "show" }), selShow,
       el("span", { class: "filter-sep" }),
       el("label", { text: "agent" }), selAgent,
       el("label", { text: "provider" }), selProvider,
