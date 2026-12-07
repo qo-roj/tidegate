@@ -216,3 +216,40 @@ button.disclose {
   display: block; width: 100%; text-align: center;
   padding: 0.42rem 0.6rem; color: var(--ink-soft); background: transparent;
 }
+
+/* ---------- compact request rows (mobile-first) ---------- */
+.req-list { margin-top: 0.4rem; }
+.req-row {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 0.6rem; padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--line); cursor: pointer;
+}
+.req-row:first-child { border-top: 1px solid var(--line); }
+.req-row:hover { background: color-mix(in srgb, var(--tok-bg) 35%, var(--card)); }
+.req-left { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; flex: 1; }
+.req-time { font-size: 0.78rem; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.req-agent { font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.req-model { font-size: 0.76rem; }
+.req-right { display: flex; gap: 0.3rem; flex-shrink: 0; }
+.checkbox-label { display: flex; align-items: center; gap: 0.3rem; cursor: pointer; }
+.checkbox-label input { width: auto; }
+.filter-sep { width: 1px; height: 1.2rem; background: var(--line); margin: 0 0.2rem; }
+
+/* ---------- mobile responsive ---------- */
+@media (max-width: 40rem) {
+  html { font-size: 14px; }
+  .topbar { padding: 0.5rem 0.7rem; gap: 0.6rem; }
+  .brand-sub { display: none; }
+  main { padding: 0.7rem 0.7rem 1.5rem; }
+  .counters { grid-template-columns: repeat(2, 1fr); gap: 0.4rem; }
+  .counter .n { font-size: 1.2rem; }
+  .filters { gap: 0.3rem; }
+  .filters label { font-size: 0.72rem; }
+  .req-row { flex-direction: column; align-items: flex-start; gap: 0.2rem; }
+  .req-right { width: 100%; justify-content: flex-start; }
+  .verdict-title { font-size: 1.12rem; }
+  .digest-group { min-width: unset; max-width: unset; }
+  .digest-cat { min-width: 8rem; }
+  .panes { grid-template-columns: 1fr; }
+  .pane-head .meta { display: none; }
+}

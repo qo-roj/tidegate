@@ -329,15 +329,13 @@ async function screenRequests() {
   const my = epoch; // stale-screen guard (see screenOverview)
   let lastId = 0;
   let agent = "", provider = "", state = "";
+  let interestingOnly = true;
   const seenAgents = new Set();
   const seenProviders = new Set();
 
-  // Changing a filter is a new query: reset the cursor and the table,
-  // or the since-poll would only ever see records newer than the
-  // previous filter's high-water mark (review round, deepseek).
   function refilter() {
     lastId = 0;
-    tbody.textContent = "";
+    list.textContent = "";
     reload();
   }
   const selAgent = el("select", { onchange: function () { agent = selAgent.value; refilter(); } });
@@ -347,13 +345,8 @@ async function screenRequests() {
     selState.append(el("option", { value: s, text: s || "any state" }));
   }
 
-  const tbody = el("tbody");
-  const table = el("table", null,
-    el("thead", null, el("tr", null,
-      el("th", { text: "id" }), el("th", { text: "time" }), el("th", { text: "agent" }),
-      el("th", { text: "provider" }), el("th", { text: "model" }), el("th", { text: "state" }),
-      el("th", { text: "latency" }), el("th", { text: "redactions" }))),
-    tbody);
+  const list = el("div", { class: "req-list" });
+  const countEl = el("span", { class: "muted", style: "display:block; margin:0.3rem 0;" });
 
   function learn(recs) {
     for (const r of recs) {
@@ -368,20 +361,37 @@ async function screenRequests() {
     selProvider.value = provider;
   }
 
+  function isInteresting(r) {
+    if (r.state !== "ok") return true;
+    if (r.tiers && r.tiers.blocked) return true;
+    if (sum(r.redactions)) return true;
+    return false;
+  }
+
+  function verdictChip(r) {
+    const nRed = sum(r.redactions);
+    const nBlocked = (r.tiers && r.tiers.blocked) || 0;
+    if (nBlocked) return chip(nBlocked + " blocked", "bad");
+    if (nRed) return chip(nRed + " redacted", "warn");
+    if (r.upstream_status >= 400) return chip("upstream " + r.upstream_status, "bad");
+    return chip("ok", "ok");
+  }
+
   function rows(recs) {
-    return recs.map(function (r) {
-      return el("tr", {
-        class: "click",
+    return recs.filter(function (r) {
+      return !interestingOnly || isInteresting(r);
+    }).map(function (r) {
+      return el("div", {
+        class: "req-row click",
         onclick: function () { location.hash = "#/request/" + r.id; },
       },
-        el("td", { text: "#" + r.id }),
-        el("td", { text: fmtWhen(r.completed_at || r.received_at) }),
-        el("td", { text: r.agent }),
-        el("td", { text: r.provider }),
-        el("td", { text: r.model || "—" }),
-        el("td", null, upstreamChips(r)),
-        el("td", { class: "num", text: r.latency_ms ? r.latency_ms + " ms" : "—" }),
-        el("td", { class: "num", text: String(sum(r.redactions)) }));
+        el("div", { class: "req-left" },
+          el("span", { class: "req-time", text: fmtWhen(r.completed_at || r.received_at) }),
+          el("span", { class: "req-agent", text: "#" + r.id + "  " + r.agent + " \u2192 " + r.provider }),
+          r.model ? el("span", { class: "req-model muted", text: r.model }) : null),
+        el("div", { class: "req-right" },
+          verdictChip(r),
+          r.latency_ms ? el("span", { class: "chip", text: r.latency_ms >= 1000 ? Math.round(r.latency_ms / 1000) + "s" : r.latency_ms + "ms" }) : null));
     });
   }
 
@@ -394,26 +404,29 @@ async function screenRequests() {
     learn(recs);
     if (recs.length) {
       for (const r of recs) if (r.id > lastId) lastId = r.id;
-      if (tbody.children.length === 0) {
-        // Initial load: newest first.
-        for (const tr of rows(recs.slice().reverse())) tbody.append(tr);
+      if (list.children.length === 0) {
+        for (const row of rows(recs.slice().reverse())) list.append(row);
       } else {
-        // Incremental poll: prepend new records, newest on top.
-        for (const tr of rows(recs)) tbody.prepend(tr);
+        for (const row of rows(recs)) list.prepend(row);
       }
-      while (tbody.children.length > 300) tbody.lastChild.remove();
+      while (list.children.length > 300) list.lastChild.remove();
     }
+    countEl.textContent = list.children.length + " shown" + (interestingOnly ? " (redactions & blocks only)" : " (all)");
   }
 
   view.textContent = "";
   view.append(
     el("h2", { text: "Requests" }),
     el("div", { class: "filters" },
+      el("label", { class: "checkbox-label" },
+        el("input", { type: "checkbox", checked: "checked", onchange: function (ev) { interestingOnly = ev.target.checked; refilter(); } }),
+        el("span", { text: "redactions & blocks only" })),
+      el("span", { class: "filter-sep" }),
       el("label", { text: "agent" }), selAgent,
       el("label", { text: "provider" }), selProvider,
-      el("label", { text: "state" }), selState,
-      el("span", { class: "muted", text: "2 s live poll" })),
-    table);
+      el("label", { text: "state" }), selState),
+    countEl,
+    list);
   await reload();
   if (epoch !== my) return;
   setPoll(reload, 2000);
@@ -423,21 +436,18 @@ function requestsTable(recs, clickable) {
   if (!recs.length) {
     return el("p", { class: "muted", text: "no requests recorded yet — point an agent at the gateway" });
   }
-  return el("table", null,
-    el("thead", null, el("tr", null,
-      el("th", { text: "id" }), el("th", { text: "time" }), el("th", { text: "agent" }),
-      el("th", { text: "state" }), el("th", { text: "latency" }))),
-    el("tbody", null, recs.map(function (r) {
-      return el("tr", {
-        class: clickable === false ? "" : "click",
-        onclick: clickable === false ? null : function () { location.hash = "#/request/" + r.id; },
-      },
-        el("td", { text: "#" + r.id }),
-        el("td", { text: fmtWhen(r.completed_at || r.received_at) }),
-        el("td", { text: r.agent + " → " + r.provider }),
-        el("td", null, stateChip(r.state)),
-        el("td", { class: "num", text: r.latency_ms ? r.latency_ms + " ms" : "—" }));
-    })));
+  return el("div", { class: "req-list" }, recs.map(function (r) {
+    return el("div", {
+      class: "req-row" + (clickable === false ? "" : " click"),
+      onclick: clickable === false ? null : function () { location.hash = "#/request/" + r.id; },
+    },
+      el("div", { class: "req-left" },
+        el("span", { class: "req-time", text: fmtWhen(r.completed_at || r.received_at) }),
+        el("span", { class: "req-agent", text: "#" + r.id + "  " + r.agent + " \u2192 " + r.provider })),
+      el("div", { class: "req-right" },
+        stateChip(r.state),
+        r.latency_ms ? el("span", { class: "chip", text: r.latency_ms >= 1000 ? Math.round(r.latency_ms / 1000) + "s" : r.latency_ms + "ms" }) : null));
+  }));
 }
 
 // ---------- Inspector ----------
@@ -467,7 +477,7 @@ async function screenRequest(id) {
   }
 
   if (r.digest && r.digest.length) {
-    view.append(digestSection(r.digest));
+    view.append(digestDisclosure(r));
   }
 
   view.append(rawSection(r));
@@ -537,6 +547,34 @@ function rawSection(r) {
     },
   });
   return el("div", { class: "raw-section" }, btn, panes);
+}
+
+// digestDisclosure is stage 2 of the progressive disclosure: the
+// redacted values stay behind one click so the verdict (stage 1) is
+// the default view, and the full payload (stage 3) is a further drill.
+function digestDisclosure(r) {
+  let built = false;
+  const content = el("div", { class: "digest-wrap", style: "display:none;" });
+  const nRed = sum(r.redactions);
+  const nBlocked = (r.tiers && r.tiers.blocked) || 0;
+  const total = nRed + nBlocked;
+  const closed = "Show what was redacted \u00b7 " + total + " item" + (total === 1 ? "" : "s");
+  const btn = el("button", {
+    class: "disclose",
+    "aria-expanded": "false",
+    text: closed,
+    onclick: function (ev) {
+      if (!built) {
+        content.append(digestSection(r.digest));
+        built = true;
+      }
+      const open = content.style.display === "none";
+      content.style.display = open ? "" : "none";
+      ev.currentTarget.setAttribute("aria-expanded", open ? "true" : "false");
+      ev.currentTarget.textContent = open ? "Hide redacted details" : closed;
+    },
+  });
+  return el("div", { class: "raw-section" }, btn, content);
 }
 
 // ---------- Digest ----------
