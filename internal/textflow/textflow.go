@@ -17,7 +17,7 @@ import (
 // cfg.TabularOptions() → route.ApplyShapeRedactionWith. No Ollama, no
 // vault, no audit, no persistence — the text never leaves the machine.
 func RunTextRedaction(cfg *config.AppConfig, content string) (result string, s redact.Summary, err error) {
-	router := route.New(cfg.RuleSet, nil, nil)
+	router := route.New(cfg.RuleSet, nil, nil).WithHostLists(route.NewHostListLoader(config.HostListsPath()))
 	redactor := router.NewRedactor()
 	defer redactor.Clear()
 

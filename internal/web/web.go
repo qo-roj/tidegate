@@ -17,6 +17,7 @@ import (
 	"github.com/qo-roj/tidegate/internal/capture"
 	"github.com/qo-roj/tidegate/internal/config"
 	"github.com/qo-roj/tidegate/internal/metrics"
+	"github.com/qo-roj/tidegate/internal/route"
 	"github.com/qo-roj/tidegate/internal/vault"
 )
 
@@ -37,6 +38,7 @@ type Deps struct {
 	ConfigLoadedAt  time.Time
 	Port            int
 	CaptureMode     string // off | session | persist, as configured
+	HostLists       *route.HostListLoader
 	OllamaAvailable func() bool
 }
 

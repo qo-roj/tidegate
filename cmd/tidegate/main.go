@@ -333,8 +333,10 @@ func cmdStart(args []string) {
 	}
 	fmt.Printf("   Dashboard: %s://127.0.0.1:%d/ui (capture: %s)\n", dashScheme, dashPort, dashMode)
 
-	// Initialize router
-	router := route.New(cfg.RuleSet, ollamaClient, auditLog).WithVault(v)
+	// Initialize router — hostlists loader feeds the user-taught
+	// domain lists into every per-request redactor, live via mtime.
+	hostLists := route.NewHostListLoader(config.HostListsPath())
+	router := route.New(cfg.RuleSet, ollamaClient, auditLog).WithVault(v).WithHostLists(hostLists)
 	if tabOpts != nil {
 		router.WithTabular(*tabOpts, tabMode)
 	}
@@ -360,6 +362,7 @@ func cmdStart(args []string) {
 		ConfigLoadedAt:  time.Now(),
 		Port:            dashPort,
 		CaptureMode:     dashMode,
+		HostLists:       hostLists,
 		OllamaAvailable: func() bool { return ollamaClient.Available() },
 	}
 	for _, c := range cfg.Clients {
@@ -641,7 +644,7 @@ func cmdDryRun(args []string) {
 		os.Exit(1)
 	}
 
-	router := route.New(cfg.RuleSet, nil, nil)
+	router := route.New(cfg.RuleSet, nil, nil).WithHostLists(route.NewHostListLoader(config.HostListsPath()))
 	redactor := router.NewRedactor()
 	defer redactor.Clear()
 

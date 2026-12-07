@@ -238,6 +238,31 @@ button.disclose {
 .checkbox-label input { width: auto; }
 .filter-sep { width: 1px; height: 1.2rem; background: var(--line); margin: 0 0.2rem; }
 
+/* ---------- host lists screen ---------- */
+.hl-note { font-size: 0.84rem; color: var(--ink-soft); margin: 0.4rem 0 0.9rem; max-width: 46rem; }
+.hl-box {
+  background: var(--card); border: 1px solid var(--line); border-radius: 4px;
+  padding: 0.8rem 0.95rem; margin-bottom: 0.9rem; max-width: 46rem;
+}
+.hl-head { display: flex; flex-direction: column; gap: 0.1rem; margin-bottom: 0.5rem; }
+.hl-head strong { font-size: 0.95rem; }
+.hl-entries { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.55rem; }
+.hl-entries:empty { display: none; }
+.hl-entry {
+  display: inline-flex; align-items: center; gap: 0.3rem;
+  background: var(--tok-bg); border: 1px solid var(--line); border-radius: 3px;
+  padding: 0.16rem 0.5rem; font-family: var(--mono); font-size: 0.84rem;
+}
+.hl-entry button.hl-remove {
+  border: none; background: transparent; color: var(--ink-soft);
+  cursor: pointer; padding: 0 0.1rem; font-size: 0.95rem; line-height: 1;
+}
+.hl-entry button.hl-remove:hover { color: var(--signal); }
+.hl-add { display: flex; gap: 0.4rem; }
+.hl-add input { flex: 1; font-family: var(--mono); }
+.hl-save-row { display: flex; align-items: center; gap: 0.8rem; margin: 0.3rem 0 1rem; }
+.hl-save-row button:disabled { opacity: 0.45; }
+
 /* ---------- mobile responsive ---------- */
 @media (max-width: 40rem) {
   html { font-size: 14px; }

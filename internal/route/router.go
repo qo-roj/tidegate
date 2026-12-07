@@ -65,6 +65,13 @@ type Router struct {
 	// options are folded in.
 	rulesetFingerprint string
 	cacheBase          string
+
+	// HostLists, when set, feeds the user-taught host lists into every
+	// redactor: the deny suffixes become a synthesized bare-domain
+	// pattern, the allow suffixes become the Exempt hook that keeps
+	// harmless domains readable. The loader stats the file per
+	// redactor construction, so dashboard edits apply live.
+	HostLists *HostListLoader
 }
 
 // New creates a Router with all dependencies wired.
@@ -101,6 +108,13 @@ func (r *Router) WithVault(v *vault.Vault) *Router {
 	return r
 }
 
+// WithHostLists attaches the user-taught host list loader. Returns
+// the router for chaining. nil is a no-op.
+func (r *Router) WithHostLists(l *HostListLoader) *Router {
+	r.HostLists = l
+	return r
+}
+
 // WithTabular enables table generalization. ModeOff is a no-op. The policy
 // fingerprint joins the redaction cache key, so changing the salt, the
 // thresholds or the column lists never serves output produced under the old
@@ -120,12 +134,46 @@ func (r *Router) WithTabular(opts tabular.Options, mode tabular.Mode) *Router {
 	return r
 }
 
-// newRedactor builds the per-request Redactor honoring pattern toggles.
+// newRedactor builds the per-request Redactor honoring pattern toggles
+// and the user-taught host lists. The deny suffixes are appended as a
+// synthesized bare-domain pattern (structure-anchored hostname
+// patterns have already claimed their spans by now); the allow
+// suffixes become the Exempt hook that suppresses HOST-category
+// tokenization for harmless domains.
 func (r *Router) newRedactor() *redact.Redactor {
 	if r.enabledPatterns == nil {
 		return redact.New()
 	}
-	return redact.NewWithNames(r.enabledPatterns)
+	red := redact.NewWithNames(r.enabledPatterns)
+	if r.HostLists == nil {
+		return red
+	}
+	hl := r.HostLists.Get()
+	if len(hl.Allow) > 0 {
+		red.Exempt = hostAllowedFunc(hl.Allow)
+	}
+	if len(hl.Deny) > 0 {
+		red.AddPattern(&redact.Pattern{
+			Name:     "host_denylist",
+			Regex:    hostDenyRegex(hl.Deny),
+			Category: "HOST",
+			Enabled:  true,
+		})
+	}
+	return red
+}
+
+// redactionFingerprint is the ruleset fingerprint plus the host-lists
+// fingerprint, so teaching a new domain invalidates cached redaction
+// output instead of serving stale results for the cache TTL.
+func (r *Router) redactionFingerprint() string {
+	if r.HostLists == nil {
+		return r.rulesetFingerprint
+	}
+	if hl := r.HostLists.Fingerprint(); hl != "" {
+		return r.rulesetFingerprint + "-hl-" + hl
+	}
+	return r.rulesetFingerprint
 }
 
 // NewRedactor returns a fresh Redactor honoring the configured pattern
@@ -401,7 +449,7 @@ func (r *Router) redactContent(ctx *RequestContext, reqRedactor *redact.Redactor
 	if r.Vault != nil && ctx.Session != "" {
 		sum := sha256.Sum256([]byte(src))
 		cacheKey = hex.EncodeToString(sum[:])
-		if redacted, sumJSON, ok, err := r.Vault.CachedRedaction(ctx.Session, r.rulesetFingerprint, cacheKey); err == nil && ok {
+		if redacted, sumJSON, ok, err := r.Vault.CachedRedaction(ctx.Session, r.redactionFingerprint(), cacheKey); err == nil && ok {
 			summary := redact.Summary{}
 			if err := json.Unmarshal([]byte(sumJSON), &summary); err == nil {
 				// The cached output still carries tokens from this
@@ -417,7 +465,7 @@ func (r *Router) redactContent(ctx *RequestContext, reqRedactor *redact.Redactor
 
 	if r.Vault != nil && ctx.Session != "" && cacheKey != "" {
 		if sumJSON, err := json.Marshal(summary); err == nil {
-			_ = r.Vault.StoreRedaction(ctx.Session, r.rulesetFingerprint, cacheKey, out, string(sumJSON))
+			_ = r.Vault.StoreRedaction(ctx.Session, r.redactionFingerprint(), cacheKey, out, string(sumJSON))
 		}
 	}
 	return out, summary

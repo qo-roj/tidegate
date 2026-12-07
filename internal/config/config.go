@@ -245,6 +245,14 @@ func expandUserPath(p string) string {
 	return filepath.Join(home, p[2:])
 }
 
+// HostListsPath returns the path of the user-taught host lists file,
+// hostlists.conf next to the main config — the single source of truth
+// for the loader, the CLI and the dashboard editor.
+func HostListsPath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "tidegate", "hostlists.conf")
+}
+
 // Load resolves configuration from all sources in order:
 //  1. Built-in defaults (embedded in binary)
 //  2. Preset (embedded in binary) — the preset indicated by user/project

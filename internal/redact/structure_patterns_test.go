@@ -686,3 +686,34 @@ func TestEarlPadScenario(t *testing.T) {
 		t.Errorf("summary = %v", s)
 	}
 }
+
+// The Exempt hook (user-taught host allowlist) suppresses tokenization
+// of allowlisted HOST values on BOTH replacement paths — group-span
+// and whole-match — and keeps them out of the summary.
+func TestExemptHookSuppresses(t *testing.T) {
+	r := newTestRedactor("ipv4")
+	r.Exempt = func(category, value string) bool {
+		return category == "IP" && value == "8.8.8.8"
+	}
+	out, s := r.Redact("dns at 8.8.8.8 and lan at 10.1.2.3\n")
+	if !strings.Contains(out, "8.8.8.8") {
+		t.Errorf("exempted value was tokenized: %q", out)
+	}
+	if !strings.Contains(out, "[TG:IP:1:00000000]") {
+		t.Errorf("non-exempted value not tokenized: %q", out)
+	}
+	if s["ipv4"] != 1 {
+		t.Errorf("summary should count only the non-exempt match: %v", s)
+	}
+
+	// Group path: url_hostname redacts only group 1 (the host); an
+	// exemption on the group value must leave the whole URL intact.
+	r2 := newTestRedactor("url_hostname")
+	r2.Exempt = func(category, value string) bool {
+		return category == "HOST" && value == "github.com"
+	}
+	out2, _ := r2.Redact("see https://github.com/qo-roj/tidegate now\n")
+	if out2 != "see https://github.com/qo-roj/tidegate now\n" {
+		t.Errorf("group-path exemption failed: %q", out2)
+	}
+}

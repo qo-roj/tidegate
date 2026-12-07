@@ -28,6 +28,8 @@ func (d *Deps) serveAPI(w http.ResponseWriter, r *http.Request) {
 		d.handleAudit(w, r)
 	case r.URL.Path == "/api/redact" && r.Method == http.MethodPost:
 		d.handleRedact(w, r)
+	case r.URL.Path == "/api/hostlists" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		d.handleHostLists(w, r)
 	case r.URL.Path == "/api/capture" && r.Method == http.MethodPost:
 		d.handleCapture(w, r)
 	default:
@@ -209,6 +211,7 @@ var patternLabels = map[string]string{
 	"labeled_hostname":    "labeled hostnames",
 	"credential_username": "labeled usernames",
 	"credential_password": "labeled passwords",
+	"host_denylist":       "taught hostnames",
 }
 
 func handleRedactImpl(d *Deps, w http.ResponseWriter, r *http.Request) {
@@ -240,6 +243,54 @@ func handleRedactImpl(d *Deps, w http.ResponseWriter, r *http.Request) {
 
 func (d *Deps) handleRedact(w http.ResponseWriter, r *http.Request) {
 	handleRedactImpl(d, w, r)
+}
+
+// hostListsResponse is the GET/POST body for /api/hostlists.
+type hostListsResponse struct {
+	Deny  []string `json:"deny"`
+	Allow []string `json:"allow"`
+	File  string   `json:"file,omitempty"`
+	Error string   `json:"error,omitempty"`
+}
+
+// handleHostLists serves the user-taught host lists: GET returns the
+// current canonical entries, POST validates and rewrites the file.
+// Edits apply live — the proxy and the Pad pick them up on the next
+// redaction via the loader's mtime check.
+func (d *Deps) handleHostLists(w http.ResponseWriter, r *http.Request) {
+	if d.HostLists == nil {
+		writeErr(w, http.StatusServiceUnavailable, "host lists not configured")
+		return
+	}
+	if r.Method == http.MethodGet {
+		hl := d.HostLists.Get()
+		writeJSON(w, http.StatusOK, hostListsResponse{
+			Deny:  hl.Deny,
+			Allow: hl.Allow,
+			File:  d.HostLists.Path(),
+		})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var req hostListsResponse
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if strings.Contains(err.Error(), "body too large") {
+			writeErr(w, http.StatusRequestEntityTooLarge, "input capped at 1 MiB")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, "invalid JSON body: {\"deny\": [...], \"allow\": [...]}")
+		return
+	}
+	hl, err := d.HostLists.Set(req.Deny, req.Allow)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, hostListsResponse{
+		Deny:  hl.Deny,
+		Allow: hl.Allow,
+		File:  d.HostLists.Path(),
+	})
 }
 
 // labeledSummary renders a redaction summary in plain language, sorted

@@ -87,11 +87,26 @@ type Redactor struct {
 
 	store   TokenStore
 	session string
+	// Exempt, when non-nil, is consulted before ANY match is tokenized;
+	// a true return leaves the match in place and out of the summary.
+	// Used for the user-taught host allowlist: a domain marked harmless
+	// never tokenizes as a hostname. Scoped by the caller to the HOST
+	// category so allowlisting a domain cannot weaken any other rule.
+	Exempt func(category, value string) bool
 	// seen holds tokens observed in the incoming request (history) plus
 	// tokens allocated for it. Only these may be restored in a response:
 	// a model that invents or quotes an unrelated token cannot use the
 	// gateway as an oracle for values from another conversation.
 	seen map[string]bool
+}
+
+// AddPattern appends a pattern to the active set. Used by the router
+// to append the synthesized user-taught host denylist after the
+// configured patterns.
+func (r *Redactor) AddPattern(p *Pattern) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.patterns = append(r.patterns, p)
 }
 
 // New creates a Redactor with default patterns. Use WithPatterns to customize.
@@ -211,6 +226,9 @@ func (r *Redactor) Redact(content string) (string, Summary) {
 					return match // group didn't participate — leave untouched
 				}
 				value := match[start:end]
+				if r.Exempt != nil && r.Exempt(p.Category, value) {
+					return match // allowlisted (user-taught) — leave untouched
+				}
 				if p.Validate != nil && !p.Validate(value) {
 					return match // check-digit format failed — leave untouched
 				}
@@ -220,6 +238,9 @@ func (r *Redactor) Redact(content string) (string, Summary) {
 			})
 		} else {
 			result = p.Regex.ReplaceAllStringFunc(result, func(match string) string {
+				if r.Exempt != nil && r.Exempt(p.Category, match) {
+					return match // allowlisted (user-taught) — leave untouched
+				}
 				if p.Validate != nil && !p.Validate(match) {
 					return match // check-digit format failed (e.g. non-Luhn 16-digit order ID)
 				}

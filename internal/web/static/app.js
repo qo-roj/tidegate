@@ -190,6 +190,7 @@ const ROUTES = [
   [/^#\/requests(?:\?(.*))?$/, function (m) { return screenRequests(m[1] || ""); }],
   [/^#\/request\/(\d+)$/, function (m) { return screenRequest(m[1]); }],
   [/^#\/pad$/, function () { return screenPad(); }],
+  [/^#\/hostlists$/, function () { return screenHostLists(); }],
 ];
 
 function route() {
@@ -826,6 +827,104 @@ async function screenPad() {
   input.addEventListener("keydown", function (ev) {
     if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") doRedact();
   });
+}
+
+// ---------- Host lists (teachable domains) ----------
+async function screenHostLists() {
+  const d = await api("/api/hostlists");
+  let deny = (d.deny || []).slice();
+  let allow = (d.allow || []).slice();
+  let dirty = false;
+
+  const saveBtn = el("button", { class: "primary", text: "Save", onclick: save });
+  const status = el("span", { class: "muted" });
+
+  function updateStatus() {
+    saveBtn.disabled = !dirty;
+    status.textContent = dirty ? "unsaved changes" : "saved";
+  }
+
+  function entryRow(list, value, onRemove) {
+    return el("span", { class: "hl-entry" },
+      el("span", { text: value }),
+      el("button", {
+        class: "hl-remove", "aria-label": "remove " + value, text: "\u00d7",
+        onclick: function () {
+          const i = list.indexOf(value);
+          if (i >= 0) list.splice(i, 1);
+          dirty = true;
+          onRemove();
+          updateStatus();
+        },
+      }));
+  }
+
+  function box(title, desc, list, inputCls) {
+    const input = el("input", { type: "text", class: inputCls, placeholder: "example.com", "aria-label": title });
+    const entries = el("div", { class: "hl-entries" });
+    function render() {
+      entries.textContent = "";
+      for (const v of list) entries.append(entryRow(list, v, render));
+    }
+    function add() {
+      const v = input.value.trim().replace(/^\./, "").toLowerCase();
+      if (!v) return;
+      if (list.indexOf(v) < 0) {
+        list.push(v);
+        list.sort();
+      }
+      input.value = "";
+      dirty = true;
+      render();
+      updateStatus();
+    }
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") { ev.preventDefault(); add(); }
+    });
+    render();
+    return el("div", { class: "hl-box" },
+      el("div", { class: "hl-head" },
+        el("strong", { text: title }),
+        el("span", { class: "muted", text: desc })),
+      entries,
+      el("div", { class: "hl-add" }, input, el("button", { text: "Add", onclick: add })));
+  }
+
+  async function save() {
+    try {
+      const res = await api("/api/hostlists", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deny: deny, allow: allow }),
+      });
+      deny = res.deny || [];
+      allow = res.allow || [];
+      dirty = false;
+      view.textContent = "";
+      build();
+      status.textContent = "saved \u00b7 applies live to the pad and the proxy";
+    } catch (err) {
+      status.textContent = "save failed: " + err.message;
+    }
+  }
+
+  function build() {
+    view.append(
+      el("h2", { text: "Host lists" }),
+      el("p", { class: "hl-note", text:
+        "A hostname is ambiguous by shape alone \u2014 teach Tidegate which domains are yours. " +
+        "An entry matches the domain and every subdomain (myhost.com covers www.myhost.com; " +
+        "a dotless entry like localdomain covers mailserver1.localdomain). " +
+        "Allow wins over deny. Applied live to the pad and the proxy \u2014 no restart." }),
+      box("Always redact", "these domains and their subdomains never leave the machine", deny, ""),
+      box("Never redact", "harmless domains stay readable, even inside URLs", allow, ""),
+      el("div", { class: "hl-save-row" }, saveBtn, status),
+      d.file ? el("p", { class: "hl-note muted", text: "file: " + d.file }) : null);
+    updateStatus();
+  }
+
+  view.textContent = "";
+  build();
 }
 
 // ---------- boot ----------
