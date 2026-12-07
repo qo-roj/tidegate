@@ -138,6 +138,38 @@ func TestRedactAnthropicToken(t *testing.T) {
 	}
 }
 
+func TestRedactOpenRouterToken(t *testing.T) {
+	r := New()
+	defer r.Clear()
+
+	// The fleet's actual upstream provider since 2026-11; the sk-or-v1-
+	// prefix is owned by no other vendor pattern and high_entropy_secret
+	// is opt-in, so these previously leaked whole through the pad.
+	content := "Authorization: Bearer sk-or-v1-0123456789abcdef0123456789abcdef0123"
+	redacted, summary := r.Redact(content)
+
+	if summary["api_key_openrouter"] != 1 {
+		t.Errorf("expected 1 OpenRouter token redaction, got %d", summary["api_key_openrouter"])
+	}
+	if strings.Contains(redacted, "sk-or-v1-") {
+		t.Error("redacted content still contains OpenRouter token")
+	}
+	if !strings.Contains(redacted, "[TG:TOKEN:") {
+		t.Error("redacted content missing token")
+	}
+	// A prefix too short to be a real key (<20 trailing chars) must
+	// NOT match — anchors prevent partial over-tokenization.
+	r2 := New()
+	defer r2.Clear()
+	out2, sum2 := r2.Redact("short sk-or-v1-short still visible")
+	if sum2["api_key_openrouter"] != 0 {
+		t.Errorf("short key fragment matched: %q", out2)
+	}
+	if !strings.Contains(out2, "sk-or-v1-short") {
+		t.Errorf("short fragment should stay visible: %q", out2)
+	}
+}
+
 func TestRedactAWSToken(t *testing.T) {
 	r := New()
 	defer r.Clear()

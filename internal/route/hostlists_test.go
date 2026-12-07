@@ -249,6 +249,24 @@ func TestGeneralAllowSilencesCreditCard(t *testing.T) {
 	}
 }
 
+// A key-shaped string taught as deny — a vendor-unknown token (no
+// pattern owns it) the user pastes into the Lists. Word-shaped
+// entries (alphanumeric, hyphens, underscores) match whole via the
+// dot-prefix construct; teaching the key redacts every occurrence
+// without relying on a vendor prefix.
+func TestGeneralDenyCustomKey(t *testing.T) {
+	key := "sk-cus-9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c"
+	r, _ := makeHostListRouter(t, "deny "+key+"\n")
+	red := r.newRedactor()
+	out, _ := red.Redact("set OPENAI_API_KEY=" + key + " and also " + key + " again\n")
+	if strings.Contains(out, key) {
+		t.Errorf("taught key still visible: %q", out)
+	}
+	if !strings.Contains(out, "[TG:CUSTOM:") {
+		t.Errorf("taught key not tokenized as CUSTOM: %q", out)
+	}
+}
+
 // Allowing the DOMAIN github.com must not un-redact the EMAIL
 // earl@github.com — the suffix walk only applies to HOST matches.
 func TestGeneralAllowDomainDoesNotLeakEmail(t *testing.T) {

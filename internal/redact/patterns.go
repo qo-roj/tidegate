@@ -53,6 +53,16 @@ func DefaultPatterns() []*Pattern {
 			Category: "TOKEN",
 			Enabled:  true,
 		},
+		// OpenRouter keys (sk-or-v1-…) — the fleet's actual provider
+		// (fleet LLM runs through OpenRouter since 2026-11); no other
+		// vendor pattern claimed this prefix and the catch-all
+		// high_entropy_secret is opt-in, so these leaked whole.
+		{
+			Name:     "api_key_openrouter",
+			Regex:    regexp.MustCompile(`\bsk-or-v1-[A-Za-z0-9]{20,}\b`),
+			Category: "TOKEN",
+			Enabled:  true,
+		},
 		{
 			Name:     "api_key_anthropic",
 			Regex:    regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_\-]{20,}\b`),
@@ -465,7 +475,7 @@ func ExtendedPatterns() []*Pattern {
 // being redacted while ipv4 is on; fail-safe direction).
 var patternNames = []string{
 	"private_key", "jwt", "database_connection",
-	"api_key_github", "api_key_openai", "api_key_anthropic",
+	"api_key_github", "api_key_openai", "api_key_openrouter", "api_key_anthropic",
 	"api_key_aws", "api_key_aws_secret", "api_key_google", "api_key_stripe",
 	"api_key_slack", "api_key_gitlab", "bearer_token", "email", "ipv4_private",
 	"ipv4", "ipv6", "ipv6_leading", "mac_address", "iban", "credit_card", "ssn_us",
