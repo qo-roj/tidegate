@@ -135,11 +135,11 @@ func (r *Router) WithTabular(opts tabular.Options, mode tabular.Mode) *Router {
 }
 
 // newRedactor builds the per-request Redactor honoring pattern toggles
-// and the user-taught host lists. The deny suffixes are appended as a
-// synthesized bare-domain pattern (structure-anchored hostname
-// patterns have already claimed their spans by now); the allow
-// suffixes become the Exempt hook that suppresses HOST-category
-// tokenization for harmless domains.
+// and the user-taught lists. The taught deny entries are appended as
+// synthesized patterns (structure-anchored hostname patterns have
+// already claimed their spans by now); the taught allow entries
+// become the Exempt hook that silences any pattern matching a value
+// Earl marked harmless.
 func (r *Router) newRedactor() *redact.Redactor {
 	if r.enabledPatterns == nil {
 		return redact.New()
@@ -150,15 +150,21 @@ func (r *Router) newRedactor() *redact.Redactor {
 	}
 	hl := r.HostLists.Get()
 	if len(hl.Allow) > 0 {
-		red.Exempt = hostAllowedFunc(hl.Allow)
+		red.Exempt = taughtAllowedFunc(hl.Allow)
 	}
 	if len(hl.Deny) > 0 {
-		red.AddPattern(&redact.Pattern{
-			Name:     "host_denylist",
-			Regex:    hostDenyRegex(hl.Deny),
-			Category: "HOST",
-			Enabled:  true,
-		})
+		for _, dp := range denyRegexes(hl.Deny) {
+			name := "host_denylist"
+			if dp.category != "HOST" {
+				name = "custom_denylist"
+			}
+			red.AddPattern(&redact.Pattern{
+				Name:     name,
+				Regex:    dp.regex,
+				Category: dp.category,
+				Enabled:  true,
+			})
+		}
 	}
 	return red
 }

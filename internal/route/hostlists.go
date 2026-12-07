@@ -39,25 +39,43 @@ type HostLists struct {
 // anything past this is a script gone wrong, not a human.
 const maxEntries = 1000
 
-var entryRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
+// Entry shape classes, resolved by the entry's edges (see
+// denyRegexes): a value with word-char edges is matched as a whole
+// word so teaching "sid" never eats "considered"; a dotted value is
+// domain-matched with subdomains; anything else (paths, punctuation)
+// is matched literally anywhere it appears.
+var (
+	hostnameEntryRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
+	wordEdge        = regexp.MustCompile(`^[a-z0-9][^\n]*[a-z0-9]$`)
+)
 
-// normalize validates and canonicalizes one entry: lowercase, no
-// leading dot, hostname-shaped. An empty result means invalid.
+// normalize validates and canonicalizes one entry: lowercase, trimmed,
+// leading dot stripped, printable and bounded in length. Dotted
+// entries must stay hostname-shaped (they are compiled into a domain
+// suffix alternation); everything else is free-form. An empty result
+// means invalid.
 func normalize(entry string) string {
 	s := strings.ToLower(strings.TrimSpace(entry))
 	s = strings.TrimPrefix(s, ".")
-	if s == "" || len(s) > 253 || !entryRe.MatchString(s) {
+	if s == "" || len(s) > 253 {
 		return ""
+	}
+	if strings.ContainsAny(s, "\n\r	\x00") {
+		return ""
+	}
+	if strings.Contains(s, ".") && !hostnameEntryRe.MatchString(s) {
+		return "" // dotted entries compile into a domain suffix — must stay host-shaped
 	}
 	return s
 }
 
 // hostListFileHeader is written on every save so a hand-edited file
 // stays self-describing.
-const hostListFileHeader = `# Tidegate host lists — teach it which domains are yours.
-# deny  <suffix>  always redact this domain and every subdomain
-# allow <suffix>  never redact, even inside URL hosts
-# Edited by hand or via the dashboard's Host lists screen. Applied live.
+const hostListFileHeader = `# Tidegate taught lists — teach it what the patterns cannot guess.
+# deny  <value>  always redact (domain → also subdomains; plain word →
+#                 whole word; anything else → literal match)
+# allow <value>  never redact — silences ANY pattern matching exactly it
+# Edited by hand or via the dashboard's Lists screen. Applied live.
 `
 
 // HostListLoader reads and writes the hostlists file with mtime-based
@@ -235,45 +253,111 @@ func hostListFingerprint(hl HostLists) string {
 	return hex.EncodeToString(h.Sum(nil))[:12]
 }
 
-// hostDenyRegex builds the suffix-match regex from the deny list.
-// Dot-boundary matching on both ends: entry myhost.com claims
-// myhost.com and www.mail.myhost.com but never notmyhost.com; a
-// dotless entry like localdomain claims mailserver1.localdomain.
-// The (?i) covers capitalized spellings; QuoteMeta keeps entries
-// literal.
-func hostDenyRegex(deny []string) *regexp.Regexp {
-	parts := make([]string, len(deny))
-	for i, d := range deny {
-		parts[i] = regexp.QuoteMeta(d)
-	}
-	return regexp.MustCompile(`(?i)\b(?:[a-z0-9\-]+\.)*(?:` + strings.Join(parts, "|") + `)\b`)
+// denyPattern describes one synthesized pattern from the taught list.
+type denyPattern struct {
+	regex    *regexp.Regexp
+	category string // token category for matches of this shape
 }
 
-// hostAllowedFunc builds the Redactor exemption hook from the allow
-// list. It is scoped to the HOST category: an allowlisted domain
-// never tokenizes as a hostname (URL hosts, labeled hosts, taught
-// denies), while emails, IPs and every other category stay under
-// their own rules — allowlisting a domain must not weaken anything
-// else. The suffix walk handles any subdomain depth.
-func hostAllowedFunc(allow []string) func(category, value string) bool {
+// denyRegexes compiles the taught deny entries into up to three
+// patterns by shape (general list, not hostnames only):
+//
+//   - dotted entries (myhost.com, localdomain) → domain suffix match
+//     with dot-boundaries: claims www.mail.myhost.com but never
+//     notmyhost.com. Category HOST.
+//   - dotless entries with word-char edges (springtide, hunter2,
+//     "my secret password") → \b-anchored whole-word match, so
+//     teaching "sid" never eats "considered". Category CUSTOM.
+//   - entries with non-word edges (/srv/kokoro) → literal substring
+//     match anywhere. Category CUSTOM.
+//
+// All case-insensitive; QuoteMeta keeps every entry literal.
+func denyRegexes(deny []string) []denyPattern {
+	var hosts, words, literals []string
+	for _, d := range deny {
+		switch {
+		case strings.Contains(d, "."):
+			hosts = append(hosts, regexp.QuoteMeta(d))
+		case wordEdge.MatchString(d):
+			words = append(words, regexp.QuoteMeta(d))
+		default:
+			literals = append(literals, regexp.QuoteMeta(d))
+		}
+	}
+	var out []denyPattern
+	if len(hosts) > 0 {
+		out = append(out, denyPattern{
+			regex:    regexp.MustCompile(`(?i)\b(?:[a-z0-9\-]+\.)*(?:` + strings.Join(hosts, "|") + `)\b`),
+			category: "HOST",
+		})
+	}
+	if len(words) > 0 {
+		// The dot-prefix construct lets a dotless entry claim a whole
+		// host built on it (teaching "localdomain" redacts
+		// mailserver1.localdomain whole, not just the suffix) while
+		// still matching the bare word — and \b keeps "springtides"
+		// and "considered" out when "springtide"/"sid" are taught.
+		out = append(out, denyPattern{
+			regex:    regexp.MustCompile(`(?i)\b(?:[a-z0-9\-]+\.)*(?:` + strings.Join(words, "|") + `)\b`),
+			category: "CUSTOM",
+		})
+	}
+	if len(literals) > 0 {
+		out = append(out, denyPattern{
+			regex:    regexp.MustCompile(`(?i)(?:` + strings.Join(literals, "|") + `)`),
+			category: "CUSTOM",
+		})
+	}
+	return out
+}
+
+// taughtAllowedFunc builds the Redactor exemption hook from the allow
+// list — general, not hostnames only: ANY pattern match whose value
+// an allow entry claims passes through untouched. A pattern that
+// over-fires on a value Earl knows is harmless (a test card number, a
+// taught-safe word) is silenced by teaching it. Dotted entries claim
+// by domain suffix (allowing the DOMAIN github.com does not un-redact
+// the EMAIL earl@github.com — the "@" is not a dot boundary); word
+// and literal entries claim only exact-equal values.
+func taughtAllowedFunc(allow []string) func(category, value string) bool {
+	var hosts []string
 	set := make(map[string]bool, len(allow))
 	for _, a := range allow {
+		if strings.Contains(a, ".") {
+			hosts = append(hosts, a)
+		}
 		set[a] = true
 	}
+	hostSet := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
+		hostSet[h] = true
+	}
 	return func(category, value string) bool {
-		if category != "HOST" || value == "" {
+		if value == "" {
 			return false
 		}
-		v := strings.ToLower(strings.TrimSuffix(value, "."))
-		for {
-			if set[v] {
-				return true
-			}
-			i := strings.IndexByte(v, '.')
-			if i < 0 {
-				return false
-			}
-			v = v[i+1:]
+		// Greedy patterns (credit_card) can swallow edge separators
+		// into the matched span; entries never carry them (normalize
+		// trims), so trim the value before the exact-match lookup.
+		v := strings.ToLower(strings.Trim(value, " 	-"))
+		v = strings.TrimSuffix(v, ".")
+		if set[v] {
+			return true
 		}
+		// Domain-suffix walk for dotted allow entries (HOST matches:
+		// URL hosts, labeled hosts, taught denies).
+		if category == "HOST" {
+			for {
+				i := strings.IndexByte(v, '.')
+				if i < 0 {
+					return false
+				}
+				v = v[i+1:]
+				if hostSet[v] {
+					return true
+				}
+			}
+		}
+		return false
 	}
 }

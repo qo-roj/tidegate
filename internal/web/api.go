@@ -212,6 +212,7 @@ var patternLabels = map[string]string{
 	"credential_username": "labeled usernames",
 	"credential_password": "labeled passwords",
 	"host_denylist":       "taught hostnames",
+	"custom_denylist":     "taught values",
 }
 
 func handleRedactImpl(d *Deps, w http.ResponseWriter, r *http.Request) {

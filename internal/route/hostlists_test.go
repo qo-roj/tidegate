@@ -64,7 +64,7 @@ func TestHostDenylistBoundaries(t *testing.T) {
 	if strings.Contains(out, "mailserver1") {
 		t.Errorf("the whole taught host including its label must tokenize: %q", out)
 	}
-	if !strings.Contains(out, "but [TG:HOST:1:00000000] is ours") {
+	if !strings.Contains(out, "but [TG:CUSTOM:1:00000000] is ours") {
 		t.Errorf("dotless suffix not redacted whole: %q", out)
 	}
 }
@@ -143,8 +143,9 @@ func TestAllowWinsOverDeny(t *testing.T) {
 }
 
 // Hand-edited files degrade, they never fail: comments, blank lines
-// and malformed entries are skipped; entries are normalized (case,
-// leading dot).
+// and verbless lines are skipped; entries are normalized (case,
+// leading dot). Multi-word values are valid general entries now —
+// only control characters and over-long entries are rejected.
 func TestHostListsFileParsing(t *testing.T) {
 	r, loader := makeHostListRouter(t, `
 # a comment
@@ -152,11 +153,11 @@ func TestHostListsFileParsing(t *testing.T) {
 deny .MYHOST.com
 allow Github.COM
 garbage line without verb
-deny bad entry with spaces!
+deny my secret project name
 `)
 	hl := loader.Get()
-	if len(hl.Deny) != 1 || hl.Deny[0] != "myhost.com" {
-		t.Errorf("deny = %v, want [myhost.com]", hl.Deny)
+	if len(hl.Deny) != 2 || hl.Deny[0] != "my secret project name" || hl.Deny[1] != "myhost.com" {
+		t.Errorf("deny = %v, want sorted [my secret project name myhost.com]", hl.Deny)
 	}
 	if len(hl.Allow) != 1 || hl.Allow[0] != "github.com" {
 		t.Errorf("allow = %v, want [github.com]", hl.Allow)
@@ -183,5 +184,78 @@ func TestHostListsSetRoundTrip(t *testing.T) {
 	hl := NewHostListLoader(loader.Path()).Get()
 	if len(hl.Deny) != 2 || len(hl.Allow) != 1 {
 		t.Errorf("round-trip = %v", hl)
+	}
+}
+
+// The general list: a dotless entry matches as a whole word —
+// teaching "springtide" redacts every occurrence but never eats
+// "springtides", and teaching "sid" leaves "considered" alone.
+func TestGeneralDenyWholeWord(t *testing.T) {
+	r, _ := makeHostListRouter(t, "deny springtide\ndeny sid\n")
+	red := r.newRedactor()
+	out, s := red.Redact("Project springtide runs on host sid, but springtides and considered stay\n")
+	if !strings.Contains(out, "Project [TG:CUSTOM:1:00000000] runs on host [TG:CUSTOM:2:00000000]") {
+		t.Errorf("taught words not redacted: %q", out)
+	}
+	if !strings.Contains(out, "springtides and considered stay") {
+		t.Errorf("word boundary violated: %q", out)
+	}
+	if s["custom_denylist"] != 2 {
+		t.Errorf("summary = %v, want custom_denylist: 2", s)
+	}
+}
+
+// Non-word-edge entries (paths) match literally anywhere — exactly
+// the taught span is replaced, structure around it stays readable.
+func TestGeneralDenyLiteralPath(t *testing.T) {
+	r, _ := makeHostListRouter(t, "deny /srv/kokoro\n")
+	red := r.newRedactor()
+	out, _ := red.Redact("model lives at /srv/kokoro and data at /mnt/srv/kokoro/x\n")
+	if strings.Contains(out, "kokoro") {
+		t.Errorf("literal path entry not redacted everywhere: %q", out)
+	}
+	if !strings.Contains(out, "model lives at [TG:CUSTOM:1:00000000] and data at /mnt[TG:CUSTOM:1:00000000]/x") {
+		t.Errorf("taught span not replaced exactly: %q", out)
+	}
+}
+
+// A multi-word value with spaces is one taught value, matched whole.
+func TestGeneralDenyMultiWord(t *testing.T) {
+	r, _ := makeHostListRouter(t, "deny springtide relay alpha\n")
+	red := r.newRedactor()
+	out, _ := red.Redact("the codename is springtide relay alpha, handle with care\n")
+	if !strings.Contains(out, "codename is [TG:CUSTOM:1:00000000], handle") {
+		t.Errorf("multi-word value not matched whole: %q", out)
+	}
+}
+
+// The general allow list silences ANY pattern matching exactly the
+// taught value — a Luhn-valid test card number becomes readable.
+func TestGeneralAllowSilencesCreditCard(t *testing.T) {
+	r, _ := makeHostListRouter(t, "allow 4111 1111 1111 1111\n")
+	red := r.newRedactor()
+	out, s := red.Redact("test card 4111 1111 1111 1111 works\n")
+	if !strings.Contains(out, "4111 1111 1111 1111") {
+		t.Errorf("allowlisted test card was tokenized: %q", out)
+	}
+	if _, ok := s["credit_card"]; ok {
+		t.Errorf("exempted CC counted in summary: %v", s)
+	}
+	// A different Luhn-valid PAN still tokenizes — the allow is
+	// exact-value, not a shape exemption.
+	out2, _ := r.newRedactor().Redact("real card 5500 0055 5555 5559 here\n")
+	if !strings.Contains(out2, "[TG:CC:") {
+		t.Errorf("other PAN should still tokenize: %q", out2)
+	}
+}
+
+// Allowing the DOMAIN github.com must not un-redact the EMAIL
+// earl@github.com — the suffix walk only applies to HOST matches.
+func TestGeneralAllowDomainDoesNotLeakEmail(t *testing.T) {
+	r, _ := makeHostListRouter(t, "allow github.com\n")
+	red := r.newRedactor()
+	out, _ := red.Redact("mail earl@github.com about it\n")
+	if !strings.Contains(out, "[TG:EMAIL:") {
+		t.Errorf("email on an allowlisted domain leaked: %q", out)
 	}
 }

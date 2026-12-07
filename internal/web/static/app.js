@@ -102,6 +102,7 @@ const LABELS_SINGULAR = {
 // Token categories as they appear inside "[TG:CAT:N:S]" (patterns.go).
 const CATEGORY_LABELS = {
   CC: "credit card number",
+  CUSTOM: "taught value",
   DBURL: "database connection string",
   EMAIL: "email address",
   HOST: "hostname",
@@ -860,7 +861,7 @@ async function screenHostLists() {
   }
 
   function box(title, desc, list, inputCls) {
-    const input = el("input", { type: "text", class: inputCls, placeholder: "example.com", "aria-label": title });
+    const input = el("input", { type: "text", class: inputCls, placeholder: "myhost.com / springtide / /srv/path", "aria-label": title });
     const entries = el("div", { class: "hl-entries" });
     function render() {
       entries.textContent = "";
@@ -910,14 +911,15 @@ async function screenHostLists() {
 
   function build() {
     view.append(
-      el("h2", { text: "Host lists" }),
+      el("h2", { text: "Taught lists" }),
       el("p", { class: "hl-note", text:
-        "A hostname is ambiguous by shape alone \u2014 teach Tidegate which domains are yours. " +
-        "An entry matches the domain and every subdomain (myhost.com covers www.myhost.com; " +
-        "a dotless entry like localdomain covers mailserver1.localdomain). " +
-        "Allow wins over deny. Applied live to the pad and the proxy \u2014 no restart." }),
-      box("Always redact", "these domains and their subdomains never leave the machine", deny, ""),
-      box("Never redact", "harmless domains stay readable, even inside URLs", allow, ""),
+        "The patterns cannot guess what is yours \u2014 teach them. A deny entry always redacts: " +
+        "a domain covers its subdomains (myhost.com covers www.myhost.com, but never notmyhost.com), " +
+        "a plain word matches as a whole word (sid never eats \u201cconsidered\u201d), anything else " +
+        "(paths, phrases) matches literally. An allow entry silences any pattern matching exactly " +
+        "that value. Allow wins over deny. Applied live to the pad and the proxy \u2014 no restart." }),
+      box("Always redact", "values that never leave the machine", deny, ""),
+      box("Never redact", "harmless values stay readable, even where a pattern would fire", allow, ""),
       el("div", { class: "hl-save-row" }, saveBtn, status),
       d.file ? el("p", { class: "hl-note muted", text: "file: " + d.file }) : null);
     updateStatus();
