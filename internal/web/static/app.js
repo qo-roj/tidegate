@@ -86,6 +86,8 @@ const LABELS = {
   credit_card: "credit card numbers",
   api_key: "API keys",
   db_url: "database connection strings",
+  host_denylist: "taught hostnames",
+  custom_denylist: "taught values",
 };
 const LABELS_SINGULAR = {
   email: "email address",
@@ -98,6 +100,8 @@ const LABELS_SINGULAR = {
   api_key: "API key",
   db_url: "database connection string",
   url_hostname: "URL hostname",
+  host_denylist: "taught hostname",
+  custom_denylist: "taught value",
 };
 // Token categories as they appear inside "[TG:CAT:N:S]" (patterns.go).
 const CATEGORY_LABELS = {

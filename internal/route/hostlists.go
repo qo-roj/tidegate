@@ -234,6 +234,17 @@ func parseHostListFile(path string) HostLists {
 			allow = append(allow, normalize(rest))
 		}
 	}
+	// Cap to maxEntries — a hand-edited file over the limit keeps the
+	// first entries rather than silently dropping everything (which
+	// would disable all taught redaction with no signal).
+	if len(deny)+len(allow) > maxEntries {
+		if len(deny) > maxEntries {
+			deny = deny[:maxEntries]
+			allow = nil
+		} else {
+			allow = allow[:maxEntries-len(deny)]
+		}
+	}
 	hl, _ := validateLists(deny, allow) // parse output is already canonical
 	return hl
 }
@@ -262,7 +273,7 @@ type denyPattern struct {
 // denyRegexes compiles the taught deny entries into up to three
 // patterns by shape (general list, not hostnames only):
 //
-//   - dotted entries (myhost.com, localdomain) → domain suffix match
+//   - dotted entries (myhost.com) → domain suffix match
 //     with dot-boundaries: claims www.mail.myhost.com but never
 //     notmyhost.com. Category HOST.
 //   - dotless entries with word-char edges (springtide, hunter2,

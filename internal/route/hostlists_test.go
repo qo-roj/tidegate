@@ -1,6 +1,7 @@
 package route
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -264,6 +265,24 @@ func TestGeneralDenyCustomKey(t *testing.T) {
 	}
 	if !strings.Contains(out, "[TG:CUSTOM:") {
 		t.Errorf("taught key not tokenized as CUSTOM: %q", out)
+	}
+}
+
+// A hand-edited file over the entry cap must keep the first
+// maxEntries entries, not silently drop everything (the pre-fix
+// behavior disabled all taught redaction with no signal).
+func TestParseHostListFileOverflowCaps(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < maxEntries+50; i++ {
+		fmt.Fprintf(&b, "deny host%04d.local\n", i)
+	}
+	r, _ := makeHostListRouter(t, b.String())
+	hl := r.HostLists.Get()
+	if len(hl.Deny) != maxEntries {
+		t.Errorf("overflow file: got %d entries, want capped %d (drop-everything regression)", len(hl.Deny), maxEntries)
+	}
+	if hl.Deny[0] != "host0000.local" || hl.Deny[maxEntries-1] != "host0999.local" {
+		t.Errorf("cap kept the wrong entries: first=%q last=%q", hl.Deny[0], hl.Deny[maxEntries-1])
 	}
 }
 
