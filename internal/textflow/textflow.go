@@ -35,50 +35,70 @@ func RunTextRedaction(cfg *config.AppConfig, content string, g *gate.Client) (re
 	result, s = route.ApplyShapeRedactionWith(content, redactor, tabOpts, tabMode)
 
 	// Value-level gate pass: extract label-adjacent candidates from the
-	// shape-redacted result and ask the Jev model about each value IN
-	// CONTEXT. Confirmed sensitive values are tokenized with the same
-	// Allocate the shape patterns use, so the pad's output is fully
-	// redacted text. Loop to a fixed point: each tokenization shifts
-	// offsets, so candidates are re-extracted after every replacement.
-	// Fail-open per value: a probe error skips that value; the advisory
-	// whole-text flag below still fires if the model scored the text
-	// sensitive but no value was confirmable.
+	// shape-redacted result, then ONE batched /v1/systemone call asks a
+	// choice question about every candidate value IN CONTEXT (plus the
+	// whole-text advisory). Confirmed values are spliced right-to-left
+	// so earlier byte offsets stay valid — one batch, one sweep, no
+	// re-extraction rounds. If values were tokenized, a final advisory
+	// probe runs on the tokenized result (honest "something else
+	// survived" signal); otherwise the batch's advisory stands. All
+	// paths fail open: any probe error leaves the result as-is.
 	if g != nil {
-		for round := 0; round < 8; round++ {
-			cands := gate.ExtractCredentialCandidates(result, 8)
-			if len(cands) == 0 {
-				break
-			}
-			replaced := false
-			for _, cand := range cands {
-				instr, crit := gate.ValueQuestion(cand.Label, cand.Value)
-				if p, err := g.ProbeValue(result, instr, crit); err == nil && p >= g.Threshold {
-					tok := redactor.Allocate("SECRET", cand.Value)
-					result = result[:cand.Start] + tok + result[cand.End:]
+		advisorySet := false
+		cands := gate.ExtractCredentialCandidates(result, 8)
+		if len(cands) > 0 {
+			if ps, advisory, err := g.ProbeValues(result, cands); err == nil {
+				type span struct{ start, end int }
+				var applied []span
+				secrets := 0
+				for i := len(cands) - 1; i >= 0; i-- {
+					c := cands[i]
+					if ps[i] < g.Threshold {
+						continue
+					}
+					overlap := false
+					for _, a := range applied {
+						if c.Start < a.end && a.start < c.End {
+							overlap = true
+							break
+						}
+					}
+					if overlap {
+						continue
+					}
+					tok := redactor.Allocate(c.Category, c.Value)
+					result = result[:c.Start] + tok + result[c.End:]
+					applied = append(applied, span{c.Start, c.End})
+					secrets++
+				}
+				if secrets > 0 {
 					if s == nil {
 						s = redact.Summary{}
 					}
-					s["jev_gate_secret"]++
-					replaced = true
-					break // offsets shifted — re-extract
+					s["jev_gate_secret"] += secrets
+					if p, err := g.Probe(result); err == nil && p >= g.Threshold {
+						if s == nil {
+							s = redact.Summary{}
+						}
+						s["jev_gate_flag"] = int(p * 1000)
+					}
+					advisorySet = true
+				} else if advisory >= g.Threshold {
+					if s == nil {
+						s = redact.Summary{}
+					}
+					s["jev_gate_flag"] = int(advisory * 1000)
+					advisorySet = true
 				}
 			}
-			if !replaced {
-				break
-			}
 		}
-	}
-
-	// Advisory gate probe on the result: catches unshaped secrets
-	// ("my password is hunter2") that pattern redaction passed through.
-	// Fail-open: any error leaves the result as-is, with a summary
-	// entry so the pad can say the probe didn't run.
-	if g != nil {
-		if p, err := g.Probe(result); err == nil && p >= g.Threshold {
-			if s == nil {
-				s = redact.Summary{}
+		if !advisorySet {
+			if p, err := g.Probe(result); err == nil && p >= g.Threshold {
+				if s == nil {
+					s = redact.Summary{}
+				}
+				s["jev_gate_flag"] = int(p * 1000)
 			}
-			s["jev_gate_flag"] = int(p * 1000)
 		}
 	}
 	return result, s, nil

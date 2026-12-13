@@ -150,59 +150,77 @@ func (c *Client) Probe(content string) (float64, error) {
 	return ans.Noul, nil
 }
 
-// ProbeValue asks a choice question about one candidate value in the
-// full context. Returns the probability that the model picked the
-// "sensitive" option. Fail-open contract: error → (0, err).
-func (c *Client) ProbeValue(content string, instructions string, criteria map[string]any) (float64, error) {
-	req := systemoneRequest{
-		Model: c.Model,
-		State: content,
-		Questions: map[string]noulQ{
-			"value": {
-				Type:         "choice",
-				Instructions: instructions,
-				Criteria:     criteria,
-			},
-		},
+// ProbeValues asks a choice question about every candidate value in
+// ONE /v1/systemone call (the questions map is the batching surface),
+// plus the whole-text advisory question. Returns per-candidate
+// P(sensitive) in candidate order and the advisory P(redact).
+// Fail-open contract: error → (nil, 0, err).
+func (c *Client) ProbeValues(content string, cands []CredentialCandidate) (ps []float64, advisory float64, err error) {
+	if len(cands) == 0 {
+		p, err := c.Probe(content)
+		return nil, p, err
 	}
+	questions := map[string]noulQ{}
+	keys := make([]string, len(cands))
+	for i, cand := range cands {
+		k := fmt.Sprintf("v%d", i)
+		keys[i] = k
+		instr, crit := ValueQuestion(cand)
+		questions[k] = noulQ{
+			Type:         "choice",
+			Instructions: instr,
+			Criteria:     crit,
+		}
+	}
+	questions["advisory"] = noulQ{
+		Type:         "noul",
+		Instructions: NoulQuestion,
+		Criteria:     map[string]any{"true": NoulTrue, "false": NoulFalse},
+	}
+	req := systemoneRequest{Model: c.Model, State: content, Questions: questions}
 	body, err := json.Marshal(req)
 	if err != nil {
-		return 0, fmt.Errorf("gate: marshaling value probe: %w", err)
+		return nil, 0, fmt.Errorf("gate: marshaling batch probe: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), c.HTTP.Timeout)
 	defer cancel()
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.URL+"/v1/systemone", bytes.NewReader(body))
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+"/v1/systemone", bytes.NewReader(body))
 	if err != nil {
-		return 0, fmt.Errorf("gate: building value probe: %w", err)
+		return nil, 0, fmt.Errorf("gate: building batch probe: %w", err)
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	resp, err := c.HTTP.Do(hreq)
 	if err != nil {
-		return 0, fmt.Errorf("gate: probing systemone: %w", err)
+		return nil, 0, fmt.Errorf("gate: probing systemone: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return 0, fmt.Errorf("gate: systemone returned %d: %s", resp.StatusCode, string(b))
+		return nil, 0, fmt.Errorf("gate: systemone returned %d: %s", resp.StatusCode, string(b))
 	}
 	var out struct {
 		Answers map[string]struct {
 			Choice        string             `json:"choice"`
 			Probabilities map[string]float64 `json:"probabilities"`
+			Noul          float64            `json:"noul"`
 		} `json:"answers"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
-		return 0, fmt.Errorf("gate: decoding value probe: %w", err)
+		return nil, 0, fmt.Errorf("gate: decoding batch probe: %w", err)
 	}
-	ans, ok := out.Answers["value"]
-	if !ok {
-		return 0, fmt.Errorf("gate: no value answer in response")
+	ps = make([]float64, len(cands))
+	for i, k := range keys {
+		ans, ok := out.Answers[k]
+		if !ok {
+			return nil, 0, fmt.Errorf("gate: no answer for candidate %d", i)
+		}
+		if p, ok := ans.Probabilities["sensitive"]; ok {
+			ps[i] = p
+		} else if ans.Choice == "sensitive" {
+			ps[i] = 1
+		}
 	}
-	if p, ok := ans.Probabilities["sensitive"]; ok {
-		return p, nil
-	}
-	return 0, fmt.Errorf("gate: no sensitive probability for choice %q", ans.Choice)
+	return ps, out.Answers["advisory"].Noul, nil
 }
 
 // ShouldEscalate runs the probe and applies the threshold. It is the
