@@ -16,6 +16,7 @@ import (
 	"github.com/qo-roj/tidegate/internal/audit"
 	"github.com/qo-roj/tidegate/internal/capture"
 	"github.com/qo-roj/tidegate/internal/config"
+	"github.com/qo-roj/tidegate/internal/gate"
 	"github.com/qo-roj/tidegate/internal/metrics"
 	"github.com/qo-roj/tidegate/internal/route"
 	"github.com/qo-roj/tidegate/internal/vault"
@@ -40,6 +41,8 @@ type Deps struct {
 	CaptureMode     string // off | session | persist, as configured
 	HostLists       *route.HostListLoader
 	OllamaAvailable func() bool
+	// Gate, when set, is the advisory jev gate for the redaction pad.
+	Gate *gate.Client
 }
 
 // Mount registers /ui and /api/* on mux, every route behind the

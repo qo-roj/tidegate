@@ -779,9 +779,15 @@ async function screenPad() {
         for (const line of outLines) out.append(el("span", { class: "ln", text: line }));
       }
       chipLine.textContent = "";
-      if (resp.summary.length) {
-        for (const item of resp.summary) chipLine.append(chip(item.count + " " + item.label, "warn"));
-      } else {
+      const gateHit = resp.summary.find(function (it) { return it.name === "jev_gate_flag"; });
+      const shapeSum = resp.summary.filter(function (it) { return it.name !== "jev_gate_flag"; });
+      if (shapeSum.length) {
+        for (const item of shapeSum) chipLine.append(chip(item.count + " " + item.label, "warn"));
+      }
+      if (gateHit) {
+        chipLine.append(chip("jev gate: unshaped sensitive content likely survived (P=" +
+          (gateHit.count / 1000).toFixed(2) + ") — not safe to send", "bad"));
+      } else if (!shapeSum.length) {
         chipLine.append(chip("nothing redacted", "ok"));
       }
       // Wire the copy/download buttons to this result.

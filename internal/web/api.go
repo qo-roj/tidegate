@@ -213,6 +213,7 @@ var patternLabels = map[string]string{
 	"credential_password": "labeled passwords",
 	"host_denylist":       "taught hostnames",
 	"custom_denylist":     "taught values",
+	"jev_gate_flag":       "jev gate flag",
 }
 
 func handleRedactImpl(d *Deps, w http.ResponseWriter, r *http.Request) {
@@ -234,7 +235,7 @@ func handleRedactImpl(d *Deps, w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "no configuration loaded")
 		return
 	}
-	result, summary, err := textflow.RunTextRedaction(d.Config, req.Text)
+	result, summary, err := textflow.RunTextRedaction(d.Config, req.Text, d.Gate)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "redaction configuration error: "+err.Error())
 		return

@@ -228,7 +228,7 @@ func TestRedactParityAndCanary(t *testing.T) {
 
 	// Parity: byte-identical to the CLI path on the same config (D5's
 	// drift gate, server side).
-	direct, _, err := textflow.RunTextRedaction(deps.Config, fixture)
+	direct, _, err := textflow.RunTextRedaction(deps.Config, fixture, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

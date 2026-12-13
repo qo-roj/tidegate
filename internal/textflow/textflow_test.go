@@ -67,7 +67,7 @@ func TestParityWithCLIPath(t *testing.T) {
 
 	sawToken := false
 	for name, in := range fixtures {
-		got, gotSum, err := RunTextRedaction(cfg, in)
+		got, gotSum, err := RunTextRedaction(cfg, in, nil)
 		if err != nil {
 			t.Fatalf("%s: RunTextRedaction: %v", name, err)
 		}
@@ -113,7 +113,7 @@ func TestTabularPolicyHonored(t *testing.T) {
 
 	// Reference: tabular fully off. Patterns still tokenize the emails.
 	cfg.Tabular.Mode = "off"
-	offOut, offSum, err := RunTextRedaction(cfg, table)
+	offOut, offSum, err := RunTextRedaction(cfg, table, nil)
 	if err != nil {
 		t.Fatalf("mode off: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestTabularPolicyHonored(t *testing.T) {
 
 	// Shadow reports the would-be generalization but forwards off-mode bytes.
 	cfg.Tabular.Mode = "shadow"
-	shadowOut, shadowSum, err := RunTextRedaction(cfg, table)
+	shadowOut, shadowSum, err := RunTextRedaction(cfg, table, nil)
 	if err != nil {
 		t.Fatalf("mode shadow: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestTabularPolicyHonored(t *testing.T) {
 
 	// Apply generalizes the block; raw cells and names must not survive.
 	cfg.Tabular.Mode = "apply"
-	applyOut, applySum, err := RunTextRedaction(cfg, table)
+	applyOut, applySum, err := RunTextRedaction(cfg, table, nil)
 	if err != nil {
 		t.Fatalf("mode apply: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestTabularPolicyHonored(t *testing.T) {
 	// Every mode: no drift vs the frozen CLI sequence.
 	for _, mode := range []string{"off", "shadow", "apply"} {
 		cfg.Tabular.Mode = mode
-		got, gotSum, err := RunTextRedaction(cfg, table)
+		got, gotSum, err := RunTextRedaction(cfg, table, nil)
 		if err != nil {
 			t.Fatalf("mode %s: RunTextRedaction: %v", mode, err)
 		}
@@ -198,7 +198,7 @@ func TestNoNetworkSideEffects(t *testing.T) {
 	cfg.Local.OllamaURL = srv.URL
 
 	before := walkFiles(t, home)
-	got, _, err := RunTextRedaction(cfg, "Contact bob@example.com from 192.168.1.100 about db1.internal.lan.\n")
+	got, _, err := RunTextRedaction(cfg, "Contact bob@example.com from 192.168.1.100 about db1.internal.lan.\n", nil)
 	if err != nil {
 		t.Fatalf("RunTextRedaction: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestNoNetworkSideEffects(t *testing.T) {
 	// Tabular off: zero file effects.
 	cfg.Tabular.Mode = "off"
 	before = walkFiles(t, home)
-	if _, _, err := RunTextRedaction(cfg, "alice@example.com from 10.0.0.5\n"); err != nil {
+	if _, _, err := RunTextRedaction(cfg, "alice@example.com from 10.0.0.5\n", nil); err != nil {
 		t.Fatalf("RunTextRedaction (off): %v", err)
 	}
 	if after := walkFiles(t, home); !reflect.DeepEqual(after, before) {

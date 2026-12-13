@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/qo-roj/tidegate/internal/config"
+	"github.com/qo-roj/tidegate/internal/gate"
 	"github.com/qo-roj/tidegate/internal/redact"
 	"github.com/qo-roj/tidegate/internal/route"
 	"github.com/qo-roj/tidegate/internal/tabular"
@@ -85,7 +87,11 @@ Redacts sensitive data (IPs, emails, keys...) so it is safe to paste anywhere.`)
 		os.Exit(1)
 	}
 
-	result, s, err := textflow.RunTextRedaction(cfg, content)
+	var gateClient *gate.Client
+	if cfg.Gate.Enabled {
+		gateClient = gate.New(cfg.Gate.URL, cfg.Gate.Model, cfg.Gate.Threshold, time.Duration(cfg.Gate.TimeoutSeconds)*time.Second)
+	}
+	result, s, err := textflow.RunTextRedaction(cfg, content, gateClient)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Tabular configuration error: %v\n", err)
 		os.Exit(1)

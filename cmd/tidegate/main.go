@@ -338,9 +338,11 @@ func cmdStart(args []string) {
 	// domain lists into every per-request redactor, live via mtime.
 	hostLists := route.NewHostListLoader(config.HostListsPath())
 	router := route.New(cfg.RuleSet, ollamaClient, auditLog).WithVault(v).WithHostLists(hostLists)
+	var gateClient *gate.Client
 	if cfg.Gate.Enabled {
-		router = router.WithGate(gate.New(cfg.Gate.URL, cfg.Gate.Model,
-			cfg.Gate.Threshold, time.Duration(cfg.Gate.TimeoutSeconds)*time.Second))
+		gateClient = gate.New(cfg.Gate.URL, cfg.Gate.Model,
+			cfg.Gate.Threshold, time.Duration(cfg.Gate.TimeoutSeconds)*time.Second)
+		router = router.WithGate(gateClient)
 	}
 	if tabOpts != nil {
 		router.WithTabular(*tabOpts, tabMode)
@@ -369,6 +371,7 @@ func cmdStart(args []string) {
 		CaptureMode:     dashMode,
 		HostLists:       hostLists,
 		OllamaAvailable: func() bool { return ollamaClient.Available() },
+		Gate:            gateClient,
 	}
 	for _, c := range cfg.Clients {
 		srv.Clients = append(srv.Clients, proxy.Client{Name: c.Name, Key: c.Key})
