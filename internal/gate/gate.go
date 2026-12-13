@@ -150,6 +150,61 @@ func (c *Client) Probe(content string) (float64, error) {
 	return ans.Noul, nil
 }
 
+// ProbeValue asks a choice question about one candidate value in the
+// full context. Returns the probability that the model picked the
+// "sensitive" option. Fail-open contract: error → (0, err).
+func (c *Client) ProbeValue(content string, instructions string, criteria map[string]any) (float64, error) {
+	req := systemoneRequest{
+		Model: c.Model,
+		State: content,
+		Questions: map[string]noulQ{
+			"value": {
+				Type:         "choice",
+				Instructions: instructions,
+				Criteria:     criteria,
+			},
+		},
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return 0, fmt.Errorf("gate: marshaling value probe: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), c.HTTP.Timeout)
+	defer cancel()
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		c.URL+"/v1/systemone", bytes.NewReader(body))
+	if err != nil {
+		return 0, fmt.Errorf("gate: building value probe: %w", err)
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTP.Do(hreq)
+	if err != nil {
+		return 0, fmt.Errorf("gate: probing systemone: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return 0, fmt.Errorf("gate: systemone returned %d: %s", resp.StatusCode, string(b))
+	}
+	var out struct {
+		Answers map[string]struct {
+			Choice        string             `json:"choice"`
+			Probabilities map[string]float64 `json:"probabilities"`
+		} `json:"answers"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return 0, fmt.Errorf("gate: decoding value probe: %w", err)
+	}
+	ans, ok := out.Answers["value"]
+	if !ok {
+		return 0, fmt.Errorf("gate: no value answer in response")
+	}
+	if p, ok := ans.Probabilities["sensitive"]; ok {
+		return p, nil
+	}
+	return 0, fmt.Errorf("gate: no sensitive probability for choice %q", ans.Choice)
+}
+
 // ShouldEscalate runs the probe and applies the threshold. It is the
 // single entry point the router calls. Fail-open contract: on error,
 // (false, err) — the block keeps its pattern-tier decision.

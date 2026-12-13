@@ -214,6 +214,7 @@ var patternLabels = map[string]string{
 	"host_denylist":       "taught hostnames",
 	"custom_denylist":     "taught values",
 	"jev_gate_flag":       "jev gate flag",
+	"jev_gate_secret":     "jev gate secrets tokenized",
 }
 
 func handleRedactImpl(d *Deps, w http.ResponseWriter, r *http.Request) {

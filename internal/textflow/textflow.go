@@ -34,6 +34,41 @@ func RunTextRedaction(cfg *config.AppConfig, content string, g *gate.Client) (re
 	}
 	result, s = route.ApplyShapeRedactionWith(content, redactor, tabOpts, tabMode)
 
+	// Value-level gate pass: extract label-adjacent candidates from the
+	// shape-redacted result and ask the Jev model about each value IN
+	// CONTEXT. Confirmed sensitive values are tokenized with the same
+	// Allocate the shape patterns use, so the pad's output is fully
+	// redacted text. Loop to a fixed point: each tokenization shifts
+	// offsets, so candidates are re-extracted after every replacement.
+	// Fail-open per value: a probe error skips that value; the advisory
+	// whole-text flag below still fires if the model scored the text
+	// sensitive but no value was confirmable.
+	if g != nil {
+		for round := 0; round < 8; round++ {
+			cands := gate.ExtractCredentialCandidates(result, 8)
+			if len(cands) == 0 {
+				break
+			}
+			replaced := false
+			for _, cand := range cands {
+				instr, crit := gate.ValueQuestion(cand.Label, cand.Value)
+				if p, err := g.ProbeValue(result, instr, crit); err == nil && p >= g.Threshold {
+					tok := redactor.Allocate("SECRET", cand.Value)
+					result = result[:cand.Start] + tok + result[cand.End:]
+					if s == nil {
+						s = redact.Summary{}
+					}
+					s["jev_gate_secret"]++
+					replaced = true
+					break // offsets shifted — re-extract
+				}
+			}
+			if !replaced {
+				break
+			}
+		}
+	}
+
 	// Advisory gate probe on the result: catches unshaped secrets
 	// ("my password is hunter2") that pattern redaction passed through.
 	// Fail-open: any error leaves the result as-is, with a summary
