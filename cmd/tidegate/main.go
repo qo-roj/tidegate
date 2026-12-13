@@ -17,6 +17,7 @@ import (
 	"github.com/qo-roj/tidegate/internal/audit"
 	"github.com/qo-roj/tidegate/internal/capture"
 	"github.com/qo-roj/tidegate/internal/config"
+	"github.com/qo-roj/tidegate/internal/gate"
 	"github.com/qo-roj/tidegate/internal/metrics"
 	"github.com/qo-roj/tidegate/internal/ollama"
 	"github.com/qo-roj/tidegate/internal/proxy"
@@ -337,6 +338,10 @@ func cmdStart(args []string) {
 	// domain lists into every per-request redactor, live via mtime.
 	hostLists := route.NewHostListLoader(config.HostListsPath())
 	router := route.New(cfg.RuleSet, ollamaClient, auditLog).WithVault(v).WithHostLists(hostLists)
+	if cfg.Gate.Enabled {
+		router = router.WithGate(gate.New(cfg.Gate.URL, cfg.Gate.Model,
+			cfg.Gate.Threshold, time.Duration(cfg.Gate.TimeoutSeconds)*time.Second))
+	}
 	if tabOpts != nil {
 		router.WithTabular(*tabOpts, tabMode)
 	}

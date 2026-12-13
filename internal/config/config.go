@@ -72,6 +72,17 @@ type Local struct {
 	OllamaModel string
 }
 
+// Gate holds the Jev decision-model gate configuration ([gate]
+// section). Enabled=false (the default) keeps the gate fully inert:
+// no client is constructed and public blocks pass through untouched.
+type Gate struct {
+	Enabled        bool
+	URL            string
+	Model          string
+	Threshold      float64
+	TimeoutSeconds int
+}
+
 // Tabular holds the table-generalization policy ([tabular] section).
 // Settings are only used when Mode is not "off"; the gateway defaults to
 // "shadow" so the transform can be judged on real traffic before it rewrites
@@ -93,6 +104,7 @@ type AppConfig struct {
 	Gateway   Gateway
 	Cloud     Cloud
 	Local     Local
+	Gate      Gate
 	Tabular   Tabular
 	Dashboard Dashboard
 	Clients   []Client // gateway-mode clients, in config order
@@ -274,6 +286,13 @@ func Load(cliPort int, cliPreset string) (*AppConfig, error) {
 		Local: Local{
 			OllamaURL:   "http://localhost:11434",
 			OllamaModel: "llama3:8b",
+		},
+		Gate: Gate{
+			Enabled:        false,
+			URL:            "http://localhost:11434",
+			Model:          "tev1:4b",
+			Threshold:      0.35,
+			TimeoutSeconds: 15,
 		},
 		Tabular: Tabular{
 			Mode:           "shadow",
@@ -522,6 +541,24 @@ func applyGatewayBytes(cfg *AppConfig, data []byte) {
 				cfg.Local.OllamaURL = v
 			case "ollama_model":
 				cfg.Local.OllamaModel = v
+			}
+		case "gate":
+			switch k {
+			case "enabled":
+				cfg.Gate.Enabled = v == "true" || v == "1" || v == "yes" ||
+					strings.EqualFold(v, "on")
+			case "url":
+				cfg.Gate.URL = v
+			case "model":
+				cfg.Gate.Model = v
+			case "threshold":
+				if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 && f < 1 {
+					cfg.Gate.Threshold = f
+				}
+			case "timeout_seconds":
+				if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 120 {
+					cfg.Gate.TimeoutSeconds = n
+				}
 			}
 		case "tabular":
 			switch k {

@@ -13,6 +13,7 @@ import (
 	"github.com/qo-roj/tidegate/internal/audit"
 	"github.com/qo-roj/tidegate/internal/classify"
 	"github.com/qo-roj/tidegate/internal/content"
+	"github.com/qo-roj/tidegate/internal/gate"
 	"github.com/qo-roj/tidegate/internal/ollama"
 	"github.com/qo-roj/tidegate/internal/redact"
 	"github.com/qo-roj/tidegate/internal/rules"
@@ -72,6 +73,19 @@ type Router struct {
 	// harmless domains readable. The loader stats the file per
 	// redactor construction, so dashboard edits apply live.
 	HostLists *HostListLoader
+
+	// Gate, when set, is the Jev decision-model gate: blocks the
+	// pattern classifier shaped as Public are probed locally and may
+	// be escalated to the local-only tier (never downgraded). Nil or
+	// an errored probe leaves the block exactly as shaped — fail-open.
+	Gate *gate.Client
+}
+
+// WithGate attaches the Jev decision-model gate. Nil or unset keeps
+// the router gate-free (fully fail-open).
+func (r *Router) WithGate(g *gate.Client) *Router {
+	r.Gate = g
+	return r
 }
 
 // New creates a Router with all dependencies wired.
@@ -268,6 +282,23 @@ func (r *Router) ProcessRequestSession(body []byte, agent string, provider, sess
 		result := r.Classifier.ClassifyBlock(block, agent)
 		ctx.Tiers[result.Tier.String()]++
 
+		// Jev gate: a would-be-public block gets one local decision-model
+		// probe. High P(redact) escalates the block to the local-only tier
+		// (caught below by the existing local-only handling). Fail-open by
+		// construction: nil gate, empty content, or an errored probe all
+		// leave the block exactly as the pattern pipeline shaped it.
+		if result.Tier == rules.TierPublic && r.Gate != nil {
+			if content := getBlockContent(m); content != "" {
+				if escalate, prob := r.gateProbe(content); escalate {
+					result.Tier = rules.TierLocalOnly
+					result.Source = "jev-gate"
+					result.Reason = fmt.Sprintf("jev gate P(redact)=%.2f ≥ threshold", prob)
+					ctx.Tiers[rules.TierPublic.String()]--
+					ctx.Tiers[rules.TierLocalOnly.String()]++
+				}
+			}
+		}
+
 		switch result.Tier {
 		case rules.TierBlocked:
 			anyBlocked = true
@@ -372,6 +403,29 @@ func (r *Router) ProcessRequestSession(body []byte, agent string, provider, sess
 	}
 
 	return ctx, modified, anyBlocked, nil
+}
+
+// gateProbe runs the Jev gate on one block's content with full
+// fail-open semantics. It returns (escalate, probability). A nil gate,
+// an error, or a timeout all return (false, 0) and never block or
+// rewrite anything. The probability is 0 on every fail-open path so
+// audit rows never show a phantom number.
+func (r *Router) gateProbe(content string) (bool, float64) {
+	if r.Gate == nil {
+		return false, 0
+	}
+	p, err := r.Gate.Probe(content)
+	if err != nil {
+		if r.AuditLog != nil {
+			r.AuditLog.Record(audit.Entry{
+				Action: "gate",
+				Tier:   "public",
+				Notes:  "jev gate probe failed (fail-open): " + err.Error(),
+			})
+		}
+		return false, 0
+	}
+	return p >= r.Gate.Threshold, p
 }
 
 // ApplyShapeRedaction applies Tidegate's shape-aware redaction to one block:
