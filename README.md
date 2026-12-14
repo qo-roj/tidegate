@@ -79,6 +79,7 @@ Agent ──▶ Tidegate (localhost:8842) ──▶ ┌── Cloud API (scrubbe
 - **Metrics** — Prometheus `/metrics` + JSON `/stats` on `127.0.0.1:9116`: requests, tiers, redactions by pattern, blocks, fail-closed events, cache hits, vault size — see [Metrics](docs/metrics.md)
 - **Client authentication** — per-device pre-shared keys (`X-Tidegate-Key`, `tidegate keygen --add <name>`); key identity overrides the spoofable agent header; keys never reach cloud providers
 - **Pattern redaction** — IPv4/IPv6, emails, phone numbers, API keys (GitHub, OpenAI, AWS, Anthropic, Google, Stripe, Slack, GitLab), JWTs, private keys, MAC addresses, credit cards, SSNs, database connection strings
+- **Decision-model gate** — a local model judges every would-be-public block and escalates prose-borne secrets (`my password is hunter2`) that no regex can catch; fail-open by design, bounded to a per-request budget so large conversations stay fast — see [Decision-model gate](docs/gate.md)
 - **`tidegate text`** — one-off redaction of text, files, or piped stdin for safe pasting into any web UI (ChatGPT, chatbots, tickets); `--out` writes a file, `--summary` lists what was caught
 - **Agent auto-detection** — identifies agents by `X-Tidegate-Agent` header or `User-Agent` string (Claude Code, Codex, OpenCode, Hermes, Cursor, Aider, Cline, GitHub Copilot, Grok CLI)
 - **Path-based rules** — block / local-only / redact entire directories
@@ -97,6 +98,7 @@ Agent ──▶ Tidegate (localhost:8842) ──▶ ┌── Cloud API (scrubbe
 
 - [Architecture](docs/architecture.md)
 - [Gateway Mode](docs/gateway-mode.md)
+- [Decision-model gate](docs/gate.md)
 - [Sessions & Token Vault](docs/sessions.md)
 - [Wrap & Unwrap](docs/wrap.md)
 - [Metrics](docs/metrics.md)
