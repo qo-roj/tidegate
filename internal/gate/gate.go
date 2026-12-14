@@ -101,6 +101,13 @@ type systemoneResponse struct {
 // It returns P(redact) and nil on a well-formed answer. Any transport
 // or decoding error returns 0 and the error — callers fail open.
 func (c *Client) Probe(content string) (float64, error) {
+	return c.ProbeContext(context.Background(), content)
+}
+
+// ProbeContext is Probe bounded by ctx: the effective deadline is the
+// earlier of ctx and the client's own timeout. The route prepass pools
+// a request's probes under one shared budget (internal/route/localllm.go).
+func (c *Client) ProbeContext(ctx context.Context, content string) (float64, error) {
 	req := systemoneRequest{
 		Model: c.Model,
 		State: content,
@@ -120,9 +127,9 @@ func (c *Client) Probe(content string) (float64, error) {
 		return 0, fmt.Errorf("gate: marshaling probe: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), c.HTTP.Timeout)
+	inner, cancel := context.WithTimeout(ctx, c.HTTP.Timeout)
 	defer cancel()
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost,
+	hreq, err := http.NewRequestWithContext(inner, http.MethodPost,
 		c.URL+"/v1/systemone", bytes.NewReader(body))
 	if err != nil {
 		return 0, fmt.Errorf("gate: building probe: %w", err)

@@ -81,6 +81,12 @@ type Gate struct {
 	Model          string
 	Threshold      float64
 	TimeoutSeconds int
+	// LocalBudgetSeconds bounds ALL local-model work (gate probes plus
+	// local-only summarization) for one request — probes get half,
+	// summaries the rest. Zero → route.DefaultLocalLLMBudget (60 s).
+	// The 2026-12-14 incident: 190 blocks × serial per-call timeouts held
+	// one request 71 minutes inside the gateway.
+	LocalBudgetSeconds int
 }
 
 // Tabular holds the table-generalization policy ([tabular] section).
@@ -288,11 +294,12 @@ func Load(cliPort int, cliPreset string) (*AppConfig, error) {
 			OllamaModel: "llama3:8b",
 		},
 		Gate: Gate{
-			Enabled:        false,
-			URL:            "http://localhost:11434",
-			Model:          "tev1:4b",
-			Threshold:      0.35,
-			TimeoutSeconds: 15,
+			Enabled:            false,
+			URL:                "http://localhost:11434",
+			Model:              "tev1:4b",
+			Threshold:          0.35,
+			TimeoutSeconds:     15,
+			LocalBudgetSeconds: 60,
 		},
 		Tabular: Tabular{
 			Mode:           "shadow",
@@ -558,6 +565,10 @@ func applyGatewayBytes(cfg *AppConfig, data []byte) {
 			case "timeout_seconds":
 				if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 120 {
 					cfg.Gate.TimeoutSeconds = n
+				}
+			case "local_budget_seconds":
+				if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 600 {
+					cfg.Gate.LocalBudgetSeconds = n
 				}
 			}
 		case "tabular":

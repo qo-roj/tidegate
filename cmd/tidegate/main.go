@@ -344,6 +344,10 @@ func cmdStart(args []string) {
 			cfg.Gate.Threshold, time.Duration(cfg.Gate.TimeoutSeconds)*time.Second)
 		router = router.WithGate(gateClient)
 	}
+	// Bound ALL local-model work per request (gate probes + local-only
+	// summarization) — the 2026-12-14 incident; see internal/route/localllm.go.
+	// Applies whether or not the gate is enabled; 0/unset → the 60 s default.
+	router = router.WithLocalBudget(time.Duration(cfg.Gate.LocalBudgetSeconds) * time.Second)
 	if tabOpts != nil {
 		router.WithTabular(*tabOpts, tabMode)
 	}

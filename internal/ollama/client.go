@@ -6,6 +6,7 @@ package ollama
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -86,8 +87,15 @@ type SummarizeResponse struct {
 // If Ollama is unavailable, returns an error. The caller should
 // block local-only content in this case (never send it to cloud).
 func (c *Client) Summarize(content string, enabledPatterns []string) (string, error) {
+	return c.SummarizeContext(context.Background(), content, enabledPatterns)
+}
+
+// SummarizeContext is Summarize bounded by ctx. The route prepass pools a
+// request's summarizations under one shared budget (internal/route/localllm.go);
+// the effective deadline is the earlier of ctx and the client's 60 s timeout.
+func (c *Client) SummarizeContext(ctx context.Context, content string, enabledPatterns []string) (string, error) {
 	// Stage 1: Ollama summarization
-	summary, err := c.callOllama(content)
+	summary, err := c.callOllamaCtx(ctx, content)
 	if err != nil {
 		return "", fmt.Errorf("ollama summarization: %w", err)
 	}
@@ -110,6 +118,11 @@ func (c *Client) Summarize(content string, enabledPatterns []string) (string, er
 
 // callOllama sends the actual HTTP request to the Ollama API.
 func (c *Client) callOllama(content string) (string, error) {
+	return c.callOllamaCtx(context.Background(), content)
+}
+
+// callOllamaCtx is callOllama bounded by ctx.
+func (c *Client) callOllamaCtx(ctx context.Context, content string) (string, error) {
 	reqBody := SummarizeRequest{
 		Model:  c.Model,
 		Prompt: DefaultSummarizationPrompt + "\n\n---\n\n" + content,
@@ -121,7 +134,12 @@ func (c *Client) callOllama(content string) (string, error) {
 		return "", fmt.Errorf("marshaling request: %w", err)
 	}
 
-	resp, err := c.HTTP.Post(c.URL+"/api/generate", "application/json", bytes.NewReader(bodyJSON))
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+"/api/generate", bytes.NewReader(bodyJSON))
+	if err != nil {
+		return "", fmt.Errorf("building ollama request: %w", err)
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTP.Do(hreq)
 	if err != nil {
 		return "", fmt.Errorf("calling ollama: %w", err)
 	}

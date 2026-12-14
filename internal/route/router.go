@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/qo-roj/tidegate/internal/audit"
 	"github.com/qo-roj/tidegate/internal/classify"
@@ -79,6 +80,18 @@ type Router struct {
 	// be escalated to the local-only tier (never downgraded). Nil or
 	// an errored probe leaves the block exactly as shaped — fail-open.
 	Gate *gate.Client
+
+	// LocalLLMBudget bounds ALL local-model work (gate probes plus
+	// local-only summarization) for one request: probes get half,
+	// summaries the rest, in-flight calls die at the deadline. Zero →
+	// DefaultLocalLLMBudget. See localllm.go for the 2026-12-14
+	// incident that introduced it (71 min inside one request).
+	LocalLLMBudget time.Duration
+
+	// probeC / summaryC cache local-model verdicts by content hash so
+	// client retries of the same request never re-pay model latency.
+	probeC   *llmCache[float64]
+	summaryC *llmCache[string]
 }
 
 // WithGate attaches the Jev decision-model gate. Nil or unset keeps
@@ -113,6 +126,8 @@ func New(rs *rules.RuleSet, ollamaClient *ollama.Client, auditLog *audit.Log) *R
 	}
 	r.cacheBase = "redaction-v2-" + redact.Fingerprint(r.enabledPatterns)
 	r.rulesetFingerprint = r.cacheBase
+	r.probeC = newLLMCache[float64]()
+	r.summaryC = newLLMCache[string]()
 	return r
 }
 
@@ -276,26 +291,41 @@ func (r *Router) ProcessRequestSession(body []byte, agent string, provider, sess
 
 	anyBlocked := false
 
-	for _, p := range pairs {
-		block := p.block
-		m := p.msg
-		result := r.Classifier.ClassifyBlock(block, agent)
+	// Classify every block up front, then run all local-model calls the
+	// verdicts require CONCURRENTLY under one per-request budget
+	// (localllm.go), then apply. The 2026-12-14 incident: a 190-block
+	// request spent 71 minutes in serial per-block gate probes (30 s
+	// timeout each on large blocks) plus per-block summarization before
+	// the upstream dial — the client starved at 900 s and retried into
+	// the same wall five times.
+	classResults := make([]classify.ClassificationResult, len(pairs))
+	msgContent := make([]string, len(pairs))
+	for i := range pairs {
+		classResults[i] = r.Classifier.ClassifyBlock(pairs[i].block, agent)
+		msgContent[i] = getBlockContent(pairs[i].msg)
+	}
+	ollamaUp := r.Ollama != nil && r.Ollama.Available()
+	probeOut, summaryOut := r.runLocalLLMPrepass(classResults, msgContent, pairs, ollamaUp)
+
+	for i := range pairs {
+		block := pairs[i].block
+		m := pairs[i].msg
+		result := classResults[i]
 		ctx.Tiers[result.Tier.String()]++
 
 		// Jev gate: a would-be-public block gets one local decision-model
-		// probe. High P(redact) escalates the block to the local-only tier
-		// (caught below by the existing local-only handling). Fail-open by
-		// construction: nil gate, empty content, or an errored probe all
+		// probe (precomputed in the prepass). High P(redact) escalates the
+		// block to the local-only tier (caught below by the existing
+		// local-only handling). Fail-open by construction: nil gate, empty
+		// or oversize content, an errored probe, or budget exhaustion all
 		// leave the block exactly as the pattern pipeline shaped it.
 		if result.Tier == rules.TierPublic && r.Gate != nil {
-			if content := getBlockContent(m); content != "" {
-				if escalate, prob := r.gateProbe(content); escalate {
-					result.Tier = rules.TierLocalOnly
-					result.Source = "jev-gate"
-					result.Reason = fmt.Sprintf("jev gate P(redact)=%.2f ≥ threshold", prob)
-					ctx.Tiers[rules.TierPublic.String()]--
-					ctx.Tiers[rules.TierLocalOnly.String()]++
-				}
+			if po, ok := probeOut[i]; ok && po.prob >= r.Gate.Threshold {
+				result.Tier = rules.TierLocalOnly
+				result.Source = "jev-gate"
+				result.Reason = fmt.Sprintf("jev gate P(redact)=%.2f ≥ threshold", po.prob)
+				ctx.Tiers[rules.TierPublic.String()]--
+				ctx.Tiers[rules.TierLocalOnly.String()]++
 			}
 		}
 
@@ -317,23 +347,12 @@ func (r *Router) ProcessRequestSession(body []byte, agent string, provider, sess
 
 		case rules.TierLocalOnly:
 			// Send to Ollama for summarization
-			if r.Ollama != nil && r.Ollama.Available() {
-				summary, err := r.Ollama.Summarize(block.Content, r.enabledPatterns)
-				if err != nil {
-					// Ollama failed — block the content
-					setMessageContent(m, "[Tidegate: local-only content could not be processed]")
-					if r.AuditLog != nil {
-						r.AuditLog.Record(audit.Entry{
-							Agent:    agent,
-							Provider: provider,
-							Action:   "read",
-							Target:   block.FilePath,
-							Tier:     "local-only",
-							Notes:    "ollama failed: " + err.Error(),
-						})
-					}
-				} else {
-					setMessageContent(m, "[Ollama summary: "+summary+"]")
+			// Summarization was precomputed under the local-LLM budget
+			// (localllm.go); consume the outcome. A missing entry means
+			// the call never ran — same fail-closed marker as an error.
+			if ollamaUp {
+				if so, ok := summaryOut[i]; ok && so.err == nil {
+					setMessageContent(m, "[Ollama summary: "+so.summary+"]")
 					if r.AuditLog != nil {
 						r.AuditLog.Record(audit.Entry{
 							Agent:    agent,
@@ -342,6 +361,23 @@ func (r *Router) ProcessRequestSession(body []byte, agent string, provider, sess
 							Target:   block.FilePath,
 							Tier:     "local-only",
 							Notes:    "summarized by Ollama",
+						})
+					}
+				} else {
+					// Ollama failed or never ran — block the content
+					setMessageContent(m, "[Tidegate: local-only content could not be processed]")
+					if r.AuditLog != nil {
+						notes := "local-LLM budget exhausted before summarization"
+						if so, ok := summaryOut[i]; ok && so.err != nil {
+							notes = "ollama failed: " + so.err.Error()
+						}
+						r.AuditLog.Record(audit.Entry{
+							Agent:    agent,
+							Provider: provider,
+							Action:   "read",
+							Target:   block.FilePath,
+							Tier:     "local-only",
+							Notes:    notes,
 						})
 					}
 				}
@@ -403,29 +439,6 @@ func (r *Router) ProcessRequestSession(body []byte, agent string, provider, sess
 	}
 
 	return ctx, modified, anyBlocked, nil
-}
-
-// gateProbe runs the Jev gate on one block's content with full
-// fail-open semantics. It returns (escalate, probability). A nil gate,
-// an error, or a timeout all return (false, 0) and never block or
-// rewrite anything. The probability is 0 on every fail-open path so
-// audit rows never show a phantom number.
-func (r *Router) gateProbe(content string) (bool, float64) {
-	if r.Gate == nil {
-		return false, 0
-	}
-	p, err := r.Gate.Probe(content)
-	if err != nil {
-		if r.AuditLog != nil {
-			r.AuditLog.Record(audit.Entry{
-				Action: "gate",
-				Tier:   "public",
-				Notes:  "jev gate probe failed (fail-open): " + err.Error(),
-			})
-		}
-		return false, 0
-	}
-	return p >= r.Gate.Threshold, p
 }
 
 // ApplyShapeRedaction applies Tidegate's shape-aware redaction to one block:
