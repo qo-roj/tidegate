@@ -370,6 +370,10 @@ func (r *Router) ProcessRequestSession(body []byte, agent string, provider, sess
 						notes := "local-LLM budget exhausted before summarization"
 						if so, ok := summaryOut[i]; ok && so.err != nil {
 							notes = "ollama failed: " + so.err.Error()
+						} else if block.Content == "" {
+							// Phase B skips empty content before any
+							// budget accounting — not a budget casualty.
+							notes = "empty local-only content"
 						}
 						r.AuditLog.Record(audit.Entry{
 							Agent:    agent,

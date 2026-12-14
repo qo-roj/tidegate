@@ -20,6 +20,11 @@ import (
 )
 
 // DefaultSummarizationPrompt is the prompt used for local-only content.
+
+// availablePingTimeout bounds the /api/tags liveness ping; a stalled local
+// server must not stall request processing (bounded separately from the
+// local-LLM budget, which starts after the ping).
+const availablePingTimeout = 5 * time.Second
 const DefaultSummarizationPrompt = `You are a privacy filter. Summarize the following content for an AI coding agent. Remove ALL personally identifiable information:
 - IP addresses (replace with [REDACTED_IP])
 - Email addresses (replace with [REDACTED_EMAIL])
@@ -159,8 +164,22 @@ func (c *Client) callOllamaCtx(ctx context.Context, content string) (string, err
 }
 
 // Available checks if Ollama is running and the model is available.
+// The ping is bounded at availablePingTimeout so a stalled local server
+// cannot add an unbounded wait outside the local-LLM budget (2026-12-14
+// review: /api/tags rode the client's default timeout).
 func (c *Client) Available() bool {
-	resp, err := c.HTTP.Get(c.URL + "/api/tags")
+	ctx, cancel := context.WithTimeout(context.Background(), availablePingTimeout)
+	defer cancel()
+	return c.AvailableContext(ctx)
+}
+
+// AvailableContext is Available with a caller-supplied deadline.
+func (c *Client) AvailableContext(ctx context.Context) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+"/api/tags", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return false
 	}

@@ -173,6 +173,21 @@ func (r *Router) runLocalLLMPrepass(classResults []classify.ClassificationResult
 
 	// ---- Phase A: Jev gate probes on would-be-public blocks ----
 	if r.Gate != nil {
+		// One audit row per request for each silent-skip class (review
+		// 2026-12-14): budget starvation and oversize skips otherwise
+		// leave no trace, unlike probe errors which audit per call.
+		var probeBudgetOnce, probeOversizeOnce sync.Once
+		auditSkip := func(once *sync.Once, notes string) {
+			once.Do(func() {
+				if r.AuditLog != nil {
+					r.AuditLog.Record(audit.Entry{
+						Action: "gate",
+						Tier:   "public",
+						Notes:  notes,
+					})
+				}
+			})
+		}
 		type job struct {
 			idx  int
 			text string
@@ -183,8 +198,12 @@ func (r *Router) runLocalLLMPrepass(classResults []classify.ClassificationResult
 				continue
 			}
 			text := msgContent[i]
-			if text == "" || len(text) > gateProbeMaxBytes {
-				continue // empty or oversize: skip, fail-open
+			if text == "" {
+				continue // empty: skip, fail-open
+			}
+			if len(text) > gateProbeMaxBytes {
+				auditSkip(&probeOversizeOnce, "jev gate probe skipped: block exceeds 16 KiB cap (fail-open)")
+				continue // oversize: prefill would dominate, fail-open
 			}
 			if p, ok := r.probeC.get(r.probeKey(text)); ok {
 				probes[i] = probeOutcome{prob: p}
@@ -205,6 +224,7 @@ func (r *Router) runLocalLLMPrepass(classResults []classify.ClassificationResult
 				defer func() { <-sem }()
 				remaining := time.Until(probeDeadline)
 				if remaining <= 0 {
+					auditSkip(&probeBudgetOnce, "jev gate probe skipped: local-LLM probe budget exhausted (fail-open)")
 					return // budget spent — no verdict, fail-open
 				}
 				pctx, cancel := context.WithTimeout(context.Background(), remaining)
