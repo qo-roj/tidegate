@@ -124,6 +124,34 @@ func TestClassifyBlockBareDirectoryIsNotLogPath(t *testing.T) {
 	}
 }
 
+// A literal directory rule covers the spelling with a trailing slash too. The
+// first sentence used to reach no rule at all and leave as public, while the
+// same sentence without the slash was blocked.
+func TestClassifyBlockLiteralDirectoryRuleCoversTrailingSlash(t *testing.T) {
+	rs := rules.BuildRuleSet(&rules.Config{
+		Blocks:    []string{"/home/u/.ssh"},
+		LocalOnly: []string{"/home/u/.ssh/**"},
+	}, "test")
+	c := New(rs)
+
+	tests := []struct {
+		content string
+		want    rules.Tier
+	}{
+		{"Keys are in /home/u/.ssh/ for root.", rules.TierBlocked},
+		{"Keys are in /home/u/.ssh for root.", rules.TierBlocked},
+		{"Key file /home/u/.ssh/id_rsa was rotated.", rules.TierLocalOnly},
+		{"Keys are in /home/u/.ssh-old for root.", rules.TierPublic},
+	}
+
+	for _, tc := range tests {
+		result := c.ClassifyBlock(ContentBlock{Content: tc.content, Role: "system"}, "")
+		if result.Tier != tc.want {
+			t.Errorf("ClassifyBlock(%q) = %s, want %s", tc.content, result.Tier, tc.want)
+		}
+	}
+}
+
 func TestParseRequestOpenAI(t *testing.T) {
 	body := json.RawMessage(`{
 		"model": "gpt-4",

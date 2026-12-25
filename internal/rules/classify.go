@@ -95,32 +95,81 @@ func matchPath(pattern, path string) (bool, error) {
 	return doublestar.Match(pattern, path)
 }
 
-// pathRuleMatch matches a path against a path rule. It is doublestar matching
-// with one narrowing: a pattern ending in "/**" names everything below a
-// directory, and the directory itself does not match. doublestar lets "**"
-// span zero path segments, so without this the bare mention of a directory —
-// "/var/log" inside an agent's own notes — matched every "/var/log/**" rule,
-// and a whole system prompt went to the local-only tier on each request.
-// A directory that should be protected as itself is listed without "/**".
+// pathRuleMatch matches a path against a path rule. Trailing slashes are
+// ignored on both sides, whatever the shape of the rule: a literal directory
+// rule covers the path spelled with a trailing slash, and a rule written with
+// a trailing slash covers the path without it. The root keeps its only
+// slash, and a rule made only of slashes is the root rule. A path spelled
+// with a trailing slash also keeps the matches it has as written, so that no
+// rule loses a match on it.
+//
+// On top of that comes one narrowing: a pattern ending in "/**" names
+// everything below a directory, and the directory itself does not match.
+// doublestar lets "**" span zero path segments, so without this the bare
+// mention of a directory — "/var/log" inside an agent's own notes — matched
+// every "/var/log/**" rule, and a whole system prompt went to the local-only
+// tier on each request. A directory that should be protected as itself is
+// listed without "/**".
 //
 // The narrowing is one rewrite: "dir/**" is matched as "dir/**/*", which asks
 // for at least one path segment below the directory. It does not depend on
 // the shape of the directory part, so it holds for a "**" inside it
-// ("**/config/**") and for a rule written with a trailing slash.
+// ("**/config/**").
 func pathRuleMatch(pattern, path string) (bool, error) {
-	// Several trailing slashes after the "**" do not make a different rule.
-	rule := strings.TrimRight(pattern, "/")
-	if rule == "" || !strings.HasSuffix(rule, "/**") {
-		return doublestar.Match(pattern, path)
+	if pattern == "" {
+		return false, nil
 	}
-	rule = strings.TrimSuffix(rule, "/**") + "/**/*"
-	// Trailing slashes do not make a path a different one; the root keeps its
-	// only slash, and "/**/*" does not match it.
+	rule := trimTrailingSlashes(pattern)
+	if rule == "" {
+		// A rule made only of slashes is the root rule.
+		rule = "/"
+	}
 	p := strings.TrimRight(path, "/")
-	if p == "" {
+	if p == "" && path != "" {
+		// Trailing slashes do not make a path a different one; the root keeps
+		// its only slash. An empty path stays empty.
 		p = "/"
 	}
-	return doublestar.Match(rule, p)
+	if strings.HasSuffix(rule, "/**") {
+		return doublestar.Match(strings.TrimSuffix(rule, "/**")+"/**/*", p)
+	}
+	if path == "" {
+		// An empty path is matched as before: nothing is trimmed from the
+		// rule for it.
+		return doublestar.Match(pattern, path)
+	}
+	matched, err := doublestar.Match(rule, p)
+	if matched || err != nil || (path == p && rule == pattern) {
+		return matched, err
+	}
+	// The spellings as written keep every match they had: a rule can need the
+	// slash elsewhere than at its end, as inside braces
+	// ("/home/u/{.ssh/,gnupg}") or escaped ("/srv/data\/"), and such a rule
+	// meets the path with its slash.
+	for _, c := range [][2]string{{pattern, path}, {rule, path}, {pattern, p}} {
+		if m, e := doublestar.Match(c[0], c[1]); m || e != nil {
+			return m, e
+		}
+	}
+	return false, nil
+}
+
+// trimTrailingSlashes removes the slashes at the end of a rule but keeps one
+// that is escaped: in a glob pattern "\/" is a slash inside a name.
+func trimTrailingSlashes(pattern string) string {
+	for len(pattern) > 0 && pattern[len(pattern)-1] == '/' {
+		// The last slash is escaped when an odd number of backslashes stands
+		// in front of it.
+		n := 0
+		for i := len(pattern) - 2; i >= 0 && pattern[i] == '\\'; i-- {
+			n++
+		}
+		if n%2 == 1 {
+			break
+		}
+		pattern = pattern[:len(pattern)-1]
+	}
+	return pattern
 }
 
 // BuildRuleSet creates a RuleSet from a single Config. Use

@@ -301,10 +301,72 @@ func TestRecursiveRuleShapesBelowAndBare(t *testing.T) {
 	}
 }
 
+// A trailing slash makes the same path, whatever the shape of the rule. For
+// a literal directory rule this is the difference between protected and
+// public: the path spelling with the slash used to reach no rule at all.
+func TestTrailingSlashIgnoredOnBothSides(t *testing.T) {
+	tests := []struct {
+		name     string
+		blocks   []string
+		local    []string
+		redact   []string
+		path     string
+		wantTier Tier
+	}{
+		{"literal directory rule: path with a trailing slash", []string{"/home/u/.ssh"}, nil, nil, "/home/u/.ssh/", TierBlocked},
+		{"literal directory rule: path with several trailing slashes", []string{"/home/u/.ssh"}, nil, nil, "/home/u/.ssh//", TierBlocked},
+		{"literal directory rule: path without", []string{"/home/u/.ssh"}, nil, nil, "/home/u/.ssh", TierBlocked},
+		{"literal rule written with a trailing slash: path without", []string{"/home/u/.ssh/"}, nil, nil, "/home/u/.ssh", TierBlocked},
+		{"literal rule written with a trailing slash: path with", []string{"/home/u/.ssh/"}, nil, nil, "/home/u/.ssh/", TierBlocked},
+		{"literal rule written with a trailing slash: file below is not covered", []string{"/home/u/.ssh/"}, nil, nil, "/home/u/.ssh/id_rsa", TierPublic},
+		{"literal file rule: path with a trailing slash", []string{"/home/u/.ssh/id_rsa"}, nil, nil, "/home/u/.ssh/id_rsa/", TierBlocked},
+		{"wildcard file rule: path with a trailing slash", nil, nil, []string{"/home/*/.ssh/id_*"}, "/home/u/.ssh/id_rsa/", TierRedacted},
+		{"literal and recursive rule for one directory: directory with trailing slash", []string{"/home/u/.ssh"}, []string{"/home/u/.ssh/**"}, nil, "/home/u/.ssh/", TierBlocked},
+		{"literal and recursive rule for one directory: directory without", []string{"/home/u/.ssh"}, []string{"/home/u/.ssh/**"}, nil, "/home/u/.ssh", TierBlocked},
+		{"literal and recursive rule for one directory: file below", []string{"/home/u/.ssh"}, []string{"/home/u/.ssh/**"}, nil, "/home/u/.ssh/id_rsa", TierLocalOnly},
+		{"recursive rule: the directory with a trailing slash stays public", nil, []string{"/var/log/**"}, nil, "/var/log/", TierPublic},
+		{"recursive rule: file below through a doubled slash", nil, []string{"/var/log/**"}, nil, "/var/log//syslog", TierLocalOnly},
+		{"root rule: the root with trailing slashes", []string{"/"}, nil, nil, "//", TierBlocked},
+		{"root rule: file below stays unmatched", []string{"/"}, nil, nil, "/etc/passwd", TierPublic},
+		{"root rule written with doubled slashes: the root", []string{"//"}, nil, nil, "/", TierBlocked},
+		{"root rule written with doubled slashes: file below stays unmatched", []string{"//"}, nil, nil, "/etc/passwd", TierPublic},
+		{"root rule: the root itself", []string{"/"}, nil, nil, "/", TierBlocked},
+		{"root rule written with doubled slashes: the root spelled with doubled slashes", []string{"//"}, nil, nil, "//", TierBlocked},
+		{"empty path is not the root", []string{"/"}, nil, nil, "", TierPublic},
+		{"empty path under a match-all rule", nil, []string{"**"}, nil, "", TierLocalOnly},
+		{"empty path under a rule ending in a slash: matched as written", nil, []string{"*/"}, nil, "", TierPublic},
+		{"root path under a rule ending in a slash: matched as written", nil, []string{"*/"}, nil, "/", TierLocalOnly},
+		{"rule with a doubled backslash before the slash: a normal trailing slash", []string{`/a\\/`}, nil, nil, "/a\\", TierBlocked},
+		{"recursive rule for the root: the root stays public", nil, []string{"/**"}, nil, "/", TierPublic},
+		{"inner **: the directory itself, trailing slashes on both sides", nil, []string{"**/config/**"}, nil, "/a/config/", TierPublic},
+		{"inner **: file below, trailing slashes on both sides", nil, []string{"**/config/**"}, nil, "/a/config/x/", TierLocalOnly},
+		{"recursive rule written with a trailing slash: the directory itself", nil, []string{"/var/log/**/"}, nil, "/var/log", TierPublic},
+		{"relative rule: the directory itself with a trailing slash", nil, []string{"config/**"}, nil, "config/", TierPublic},
+		{"brace rule: the bare directory", nil, []string{"{a/**,b}"}, nil, "a", TierLocalOnly},
+		{"brace rule: the bare directory with a trailing slash", nil, []string{"{a/**,b}"}, nil, "a/", TierLocalOnly},
+		{"escaped trailing slash in the rule: matched as written", []string{`/srv/data\/`}, nil, nil, "/srv/data/", TierBlocked},
+		{"escaped trailing slash in the rule: the path without the slash is another name", []string{`/srv/data\/`}, nil, nil, "/srv/data", TierPublic},
+		{"escaped slash followed by real slashes in the rule: a trailing slash all the same", []string{`/srv/data\//`}, nil, nil, "/srv/data/", TierBlocked},
+		{"empty rule matches nothing", []string{""}, nil, nil, "/", TierPublic},
+		{"brace alternative ending in a slash: the spelling with the slash keeps its match", []string{`/home/u/{.ssh/,gnupg}`}, nil, nil, "/home/u/.ssh/", TierBlocked},
+		{"brace alternative ending in a slash: the spelling without the slash", []string{`/home/u/{.ssh/,gnupg}`}, nil, nil, "/home/u/.ssh", TierPublic},
+		{"weaker rule after a stronger one: path without", []string{"/etc/ssl/private/**"}, nil, []string{"/etc/ssl/private/key.pem"}, "/etc/ssl/private/key.pem", TierRedacted},
+		{"weaker rule after a stronger one: path with a trailing slash gets the same tier", []string{"/etc/ssl/private/**"}, nil, []string{"/etc/ssl/private/key.pem"}, "/etc/ssl/private/key.pem/", TierRedacted},
+		{"rule written with a trailing slash after a stronger one takes effect", []string{"/etc/ssl/private"}, []string{"/etc/ssl/private/"}, nil, "/etc/ssl/private", TierLocalOnly},
+	}
+	for _, tc := range tests {
+		rs := BuildRuleSet(&Config{Blocks: tc.blocks, LocalOnly: tc.local, Redact: tc.redact}, "test")
+		tier, _ := rs.ClassifyPath(tc.path)
+		if tier != tc.wantTier {
+			t.Errorf("%s: ClassifyPath(%q) = %s, want %s", tc.name, tc.path, tier, tc.wantTier)
+		}
+	}
+}
+
 // The narrowing must remove exactly one kind of match: the bare directory.
 // For every recursive rule of the shipped rule files and for path variations
-// built around it (extra segments, duplicate slashes, sibling names, dot
-// segments), whatever plain doublestar matching accepts and pathRuleMatch
+// built around it (extra segments, sibling names, extra or missing slashes),
+// whatever plain doublestar matching accepts and pathRuleMatch
 // rejects has to be the directory itself.
 func TestPathRuleMatchDropsOnlyBareDirectory(t *testing.T) {
 	var patterns []string
@@ -452,6 +514,23 @@ func TestCommandRuleStillMatchesBareDirectory(t *testing.T) {
 	}
 	if tier, _ := rs.ClassifyCommand("ls /var/logs"); tier != TierPublic {
 		t.Errorf("ClassifyCommand(\"ls /var/logs\") = %s, want %s", tier, TierPublic)
+	}
+}
+
+// A trailing slash on a command rule is not trimmed either: commands are
+// text, and `ls /var/log` and `ls /var/log/` are different commands.
+func TestCommandRuleTrailingSlashIsKept(t *testing.T) {
+	cfg, err := ParseConfigBytes([]byte("[cmd]\nls /var/log/            = local-only\n"), "probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := BuildRuleSet(cfg, "test")
+
+	if tier, _ := rs.ClassifyCommand("ls /var/log"); tier != TierPublic {
+		t.Errorf("ClassifyCommand(\"ls /var/log\") = %s, want %s", tier, TierPublic)
+	}
+	if tier, _ := rs.ClassifyCommand("ls /var/log/"); tier != TierLocalOnly {
+		t.Errorf("ClassifyCommand(\"ls /var/log/\") = %s, want %s", tier, TierLocalOnly)
 	}
 }
 
