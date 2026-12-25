@@ -21,18 +21,19 @@ import (
 //     human explicitly re-permits it.
 func (rs *RuleSet) ClassifyPath(path string) (Tier, string) {
 	expandedPath := expandPath(path)
-	return rs.classifyPathExpanded(expandedPath, rs.PathRules)
+	return rs.classifyPathExpanded(expandedPath, rs.PathRules, pathRuleMatch)
 }
 
-// classifyPathExpanded resolves a tier from a path-rule list with the sticky-
-// block semantics documented on ClassifyPath.
-func (rs *RuleSet) classifyPathExpanded(path string, rules []PathRule) (Tier, string) {
+// classifyPathExpanded resolves a tier from a rule list with the sticky-block
+// semantics documented on ClassifyPath. match is the rule matcher: path rules
+// go through pathRuleMatch, command rules through matchPath.
+func (rs *RuleSet) classifyPathExpanded(path string, rules []PathRule, match func(pattern, path string) (bool, error)) (Tier, string) {
 	bestTier := TierPublic
 	bestSource := "default"
 	bestLayer := 0
 
 	for _, rule := range rules {
-		matched, err := matchPath(rule.Pattern, path)
+		matched, err := match(rule.Pattern, path)
 		if err != nil || !matched {
 			continue
 		}
@@ -81,7 +82,7 @@ func (rs *RuleSet) ClassifyCommand(cmd string) (Tier, string) {
 	expandedCmd := expandPath(cmd)
 	// Last matching rule wins. [cmd] rules carry layer stamps, so cross-layer
 	// sticky-block semantics apply here too.
-	tier, source := rs.classifyPathExpanded(expandedCmd, rs.CmdRules)
+	tier, source := rs.classifyPathExpanded(expandedCmd, rs.CmdRules, matchPath)
 	if tier == TierPublic && source == "default" {
 		return TierPublic, "default"
 	}
@@ -92,6 +93,34 @@ func (rs *RuleSet) ClassifyCommand(cmd string) (Tier, string) {
 // Handles ** for recursive matching.
 func matchPath(pattern, path string) (bool, error) {
 	return doublestar.Match(pattern, path)
+}
+
+// pathRuleMatch matches a path against a path rule. It is doublestar matching
+// with one narrowing: a pattern ending in "/**" names everything below a
+// directory, and the directory itself does not match. doublestar lets "**"
+// span zero path segments, so without this the bare mention of a directory —
+// "/var/log" inside an agent's own notes — matched every "/var/log/**" rule,
+// and a whole system prompt went to the local-only tier on each request.
+// A directory that should be protected as itself is listed without "/**".
+//
+// The narrowing is one rewrite: "dir/**" is matched as "dir/**/*", which asks
+// for at least one path segment below the directory. It does not depend on
+// the shape of the directory part, so it holds for a "**" inside it
+// ("**/config/**") and for a rule written with a trailing slash.
+func pathRuleMatch(pattern, path string) (bool, error) {
+	// Several trailing slashes after the "**" do not make a different rule.
+	rule := strings.TrimRight(pattern, "/")
+	if rule == "" || !strings.HasSuffix(rule, "/**") {
+		return doublestar.Match(pattern, path)
+	}
+	rule = strings.TrimSuffix(rule, "/**") + "/**/*"
+	// Trailing slashes do not make a path a different one; the root keeps its
+	// only slash, and "/**/*" does not match it.
+	p := strings.TrimRight(path, "/")
+	if p == "" {
+		p = "/"
+	}
+	return doublestar.Match(rule, p)
 }
 
 // BuildRuleSet creates a RuleSet from a single Config. Use

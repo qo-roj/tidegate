@@ -103,6 +103,27 @@ func TestClassifyBlockContentContainsLogPath(t *testing.T) {
 	}
 }
 
+// A bare directory name in prose is not a log path; a file below it still is.
+func TestClassifyBlockBareDirectoryIsNotLogPath(t *testing.T) {
+	c := New(makeRuleSet())
+
+	tests := []struct {
+		content string
+		want    rules.Tier
+	}{
+		{"fs.protected_regular=2: write cross-user state to /var/lib or /var/log, not /tmp", rules.TierPublic},
+		{"The service logs to /var/log/ while it starts.", rules.TierPublic},
+		{"Tail /var/log/syslog for the OOM line.", rules.TierRedacted},
+	}
+
+	for _, tc := range tests {
+		result := c.ClassifyBlock(ContentBlock{Content: tc.content, Role: "system"}, "")
+		if result.Tier != tc.want {
+			t.Errorf("ClassifyBlock(%q) = %s, want %s", tc.content, result.Tier, tc.want)
+		}
+	}
+}
+
 func TestParseRequestOpenAI(t *testing.T) {
 	body := json.RawMessage(`{
 		"model": "gpt-4",

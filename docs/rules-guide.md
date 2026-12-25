@@ -82,6 +82,8 @@ apply to command output — they only apply to file content.
 - `~USER/` — expands to a specific user's home
 - `/` — absolute path from filesystem root
 - `**/` — matches any number of directories
+- `dir/**` — everything below a directory. The directory's own name does not match: `/var/log/**` covers `/var/log/syslog`, while a bare `/var/log` in prose stays public. To protect a directory as itself, list it without `/**`. This holds however the directory part is written, for example with a wildcard (`/home/*/Maildir/**`) or with `**` inside it (`**/config/**`)
+- Paths are matched as written, after `~` expansion. A `.` or `..` segment and a repeated slash inside a path are not resolved: `/var/log/.` counts as below `/var/log`, and `/var//log/syslog` does not match `/var/log/**`
 - `*` — matches anything within a single path segment
 
 ### Pattern Rules
